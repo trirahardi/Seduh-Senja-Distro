@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Armchair,
@@ -24,6 +24,7 @@ import StatusBadge from '../../components/ui/StatusBadge';
 import { KpiSkeletonGrid, TableSkeleton } from '../../components/ui/Skeleton';
 import ErrorState from '../../components/ui/ErrorState';
 import EmptyState from '../../components/ui/EmptyState';
+import { ensureOrderSyncConnected, subscribeOrderSync } from '../../utils/realtimeSync';
 
 export default function AdminDashboardPage() {
   const [kpi, setKpi] = useState({
@@ -37,18 +38,29 @@ export default function AdminDashboardPage() {
   const [recentOrders, setRecentOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const inFlightRef = useRef(false);
+  const pendingRefetchRef = useRef(false);
 
   useEffect(() => {
     document.title = `Dashboard Admin | ${BRAND.name}`;
   }, []);
 
-  const loadDashboard = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const loadDashboard = useCallback(async ({ silent = false } = {}) => {
+    if (silent && inFlightRef.current) {
+      pendingRefetchRef.current = true;
+      return;
+    }
+    inFlightRef.current = true;
+
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
 
     if (!isSupabaseConfigured) {
       setError(SUPABASE_CONFIG_ERROR);
       setLoading(false);
+      inFlightRef.current = false;
       return;
     }
 
@@ -98,15 +110,43 @@ export default function AdminDashboardPage() {
         batalHariIni: Number(cancelRes.count || 0),
       });
       setRecentOrders(recentRes.data || []);
+      setError('');
     } catch (err) {
-      setError(translateSupabaseError(err, 'Gagal memuat ringkasan operasional bistro.'));
+      if (!silent) {
+        setError(translateSupabaseError(err, 'Gagal memuat ringkasan operasional bistro.'));
+      }
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
+      if (!silent) setLoading(false);
+      if (pendingRefetchRef.current) {
+        pendingRefetchRef.current = false;
+        loadDashboard({ silent: true });
+      }
     }
   }, []);
 
   useEffect(() => {
-    loadDashboard();
+    loadDashboard({ silent: false });
+  }, [loadDashboard]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return undefined;
+    const unsubscribe = subscribeOrderSync(() => {
+      loadDashboard({ silent: true });
+    });
+    const handleResume = () => {
+      if (!document.hidden) {
+        ensureOrderSyncConnected();
+        loadDashboard({ silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('online', handleResume);
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('online', handleResume);
+    };
   }, [loadDashboard]);
 
   return (
@@ -116,7 +156,7 @@ export default function AdminDashboardPage() {
       actions={
         <button
           type="button"
-          onClick={loadDashboard}
+          onClick={() => loadDashboard({ silent: false })}
           disabled={loading}
           className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#E8E1D5] bg-white px-4 text-sm font-semibold text-[#2C1E1A] hover:bg-[#F3EDE2]"
         >
@@ -136,7 +176,7 @@ export default function AdminDashboardPage() {
         <ErrorState
           title="Ringkasan admin gagal dimuat"
           message={error}
-          onRetry={loadDashboard}
+          onRetry={() => loadDashboard({ silent: false })}
         />
       )}
 

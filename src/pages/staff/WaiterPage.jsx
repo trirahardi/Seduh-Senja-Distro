@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Armchair, BellRing, CheckCircle2, RefreshCw } from 'lucide-react';
 import { BRAND } from '../../config/brand';
 import { isSupabaseConfigured, supabase, SUPABASE_CONFIG_ERROR } from '../../lib/supabase';
@@ -15,6 +15,11 @@ import { OrderListSkeleton } from '../../components/ui/Skeleton';
 import ErrorState from '../../components/ui/ErrorState';
 import EmptyState from '../../components/ui/EmptyState';
 import ConfirmModal from '../../components/ui/ConfirmModal';
+import {
+  broadcastOrderSync,
+  ensureOrderSyncConnected,
+  subscribeOrderSync,
+} from '../../utils/realtimeSync';
 
 export default function WaiterPage() {
   const { showToast } = useToast();
@@ -25,18 +30,31 @@ export default function WaiterPage() {
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState('');
   const [closeTableTarget, setCloseTableTarget] = useState(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [realtimeStatus, setRealtimeStatus] = useState('CLOSED');
+  const inFlightRef = useRef(false);
+  const pendingRefetchRef = useRef(false);
 
   useEffect(() => {
     document.title = `Layanan Pelayan | ${BRAND.name}`;
   }, []);
 
   const loadWaiterData = useCallback(async ({ silent = false } = {}) => {
-    if (!silent) setLoading(true);
-    setError('');
+    if (silent && inFlightRef.current) {
+      pendingRefetchRef.current = true;
+      return;
+    }
+    inFlightRef.current = true;
+
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
 
     if (!isSupabaseConfigured) {
       setError(SUPABASE_CONFIG_ERROR);
       setLoading(false);
+      inFlightRef.current = false;
       return;
     }
 
@@ -45,7 +63,7 @@ export default function WaiterPage() {
         supabase
           .from('detail_pesanan')
           .select(
-            'id, pesanan_id, batch_ke, jumlah, catatan, status_item, menu(nama), pesanan(id, kode_pesanan, nama_pelanggan, created_at, sesi_meja(meja(nomor_meja)))'
+            'id, pesanan_id, batch_ke, jumlah, catatan, status_item, menu(nama), pesanan(id, kode_pesanan, nama_pelanggan, status_pesanan, created_at, sesi_meja(meja_id, meja(nomor_meja)))'
           )
           .eq('status_item', 'siap')
           .order('created_at', { ascending: true }),
@@ -66,11 +84,13 @@ export default function WaiterPage() {
       const orderMap = new Map();
       (readyRes.data || []).forEach((item) => {
         if (!item.pesanan) return;
+        if (['Selesai', 'Dibatalkan', 'Kedaluwarsa'].includes(item.pesanan.status_pesanan)) return;
         if (!orderMap.has(item.pesanan_id)) {
           orderMap.set(item.pesanan_id, {
             id: item.pesanan_id,
             kodePesanan: item.pesanan.kode_pesanan,
             namaPelanggan: item.pesanan.nama_pelanggan,
+            mejaId: item.pesanan.sesi_meja?.meja_id || null,
             nomorMeja: item.pesanan.sesi_meja?.meja?.nomor_meja || '-',
             createdAt: item.pesanan.created_at,
             items: [],
@@ -96,10 +116,19 @@ export default function WaiterPage() {
 
       setReadyOrders(Array.from(orderMap.values()));
       setOccupiedTables(normalizedTables);
+      setError('');
+      setLastSyncedAt(new Date());
     } catch (err) {
-      setError(translateSupabaseError(err, 'Gagal memuat data layanan pelayan.'));
+      if (!silent) {
+        setError(translateSupabaseError(err, 'Gagal memuat data layanan pelayan.'));
+      }
     } finally {
+      inFlightRef.current = false;
       if (!silent) setLoading(false);
+      if (pendingRefetchRef.current) {
+        pendingRefetchRef.current = false;
+        loadWaiterData({ silent: true });
+      }
     }
   }, []);
 
@@ -107,13 +136,41 @@ export default function WaiterPage() {
     loadWaiterData({ silent: false });
   }, [loadWaiterData]);
 
+  // Sinkronisasi instan via Realtime Broadcast saat Dapur menandai Siap atau meja terbuka/diperbarui.
   useEffect(() => {
     if (!isSupabaseConfigured) return undefined;
-    const pollId = window.setInterval(() => {
-      loadWaiterData({ silent: true });
-    }, 5000);
-    return () => window.clearInterval(pollId);
+    return subscribeOrderSync(
+      () => {
+        loadWaiterData({ silent: true });
+      },
+      { onStatusChange: setRealtimeStatus }
+    );
   }, [loadWaiterData]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return undefined;
+    const pollMs = realtimeStatus === 'SUBSCRIBED' ? 10000 : 4000;
+    const pollId = window.setInterval(() => {
+      if (!document.hidden) {
+        loadWaiterData({ silent: true });
+      }
+    }, pollMs);
+    const handleResume = () => {
+      if (!document.hidden) {
+        ensureOrderSyncConnected();
+        loadWaiterData({ silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('online', handleResume);
+    return () => {
+      window.clearInterval(pollId);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('online', handleResume);
+    };
+  }, [loadWaiterData, realtimeStatus]);
 
   async function handleMarkDelivered(order) {
     setBusyId(`deliver-${order.id}`);
@@ -122,6 +179,11 @@ export default function WaiterPage() {
         p_pesanan_id: order.id,
       });
       if (rpcError) throw rpcError;
+      void broadcastOrderSync({
+        reason: 'order_delivered',
+        mejaId: order.mejaId,
+        pesananId: order.id,
+      });
       showToast(`Pesanan Meja ${order.nomorMeja} (${order.kodePesanan}) ditandai Diantar.`, 'success');
       await loadWaiterData({ silent: true });
     } catch (err) {
@@ -139,6 +201,10 @@ export default function WaiterPage() {
         p_meja_id: closeTableTarget.id,
       });
       if (rpcError) throw rpcError;
+      void broadcastOrderSync({
+        reason: 'table_closed',
+        mejaId: closeTableTarget.id,
+      });
       showToast(
         `Sesi Meja ${closeTableTarget.nomor_meja} telah ditutup dan meja kembali kosong.`,
         'success'
@@ -155,7 +221,11 @@ export default function WaiterPage() {
   return (
     <StaffLayout
       title="Layanan Pelayan"
-      subtitle="Antar hidangan siap saji ke meja tamu dan kosongkan meja saat kunjungan selesai."
+      subtitle={`${
+        realtimeStatus === 'SUBSCRIBED' ? 'Sinkronisasi real-time aktif.' : 'Pembaruan otomatis aktif.'
+      } Antar hidangan siap saji ke meja tamu dan kosongkan meja saat kunjungan selesai.${
+        lastSyncedAt ? ` Terakhir diperbarui ${lastSyncedAt.toLocaleTimeString('id-ID')}.` : ''
+      }`}
       actions={
         <button
           type="button"
@@ -309,6 +379,9 @@ export default function WaiterPage() {
                   (o) =>
                     o.status_pesanan === 'Menunggu Pembayaran' || o.status_bayar === 'sebagian'
                 );
+                const hasInProgressKitchen = meja.orders.some((o) =>
+                  ['Dibayar', 'Diproses', 'Siap'].includes(o.status_pesanan)
+                );
                 return (
                   <article
                     key={meja.id}
@@ -357,6 +430,14 @@ export default function WaiterPage() {
                         )}
                       </div>
 
+                      {hasInProgressKitchen && (
+                        <p className="mt-3 rounded-lg border border-[#BAE6FD] bg-[#E0F2FE] px-3 py-2 text-xs font-medium text-[#075985]">
+                          Info: masih ada pesanan berstatus Dibayar/Diproses/Siap yang belum
+                          ditandai Diantar. Mengosongkan meja akan otomatis menyelesaikan pesanan
+                          tersebut dan membersihkannya dari papan Dapur.
+                        </p>
+                      )}
+
                       {hasUnpaid && (
                         <p className="mt-3 rounded-lg border border-[#FCD34D] bg-[#FEF3C7] px-3 py-2 text-xs font-medium text-[#92400E]">
                           Perhatian: masih ada tagihan belum dibayar di meja ini. Pastikan tamu
@@ -384,7 +465,13 @@ export default function WaiterPage() {
       <ConfirmModal
         open={Boolean(closeTableTarget)}
         title={`Kosongkan Meja ${closeTableTarget?.nomor_meja || ''}?`}
-        description="Pesanan aktif yang sudah dibayar akan ditandai Selesai, sesi meja ditutup, dan meja kembali berstatus Kosong agar siap menerima tamu berikutnya."
+        description={
+          closeTableTarget?.orders?.some((o) =>
+            ['Dibayar', 'Diproses', 'Siap'].includes(o.status_pesanan)
+          )
+            ? 'Masih ada hidangan yang belum ditandai Diantar di meja ini. Jika dilanjutkan, pesanan berbayar akan otomatis ditandai Selesai, tiket dapur/siap dibersihkan, sesi meja ditutup, dan meja kembali Kosong.'
+            : 'Pesanan aktif yang sudah dibayar akan ditandai Selesai, sesi meja ditutup, dan meja kembali berstatus Kosong agar siap menerima tamu berikutnya.'
+        }
         confirmLabel="Ya, Selesai & Kosongkan"
         variant="primary"
         loading={busyId === `table-${closeTableTarget?.id}`}

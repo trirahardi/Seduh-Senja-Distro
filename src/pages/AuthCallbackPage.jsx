@@ -26,14 +26,17 @@ function readOAuthErrorFromUrl() {
   );
 }
 
-function resolveProfileWithTimeout(promise, timeoutMs = 3000) {
+function resolveProfileWithTimeout(promise, timeoutMs = 4500) {
   let timerId = null;
   const timeoutFallback = new Promise((resolve) => {
-    timerId = window.setTimeout(() => resolve({ role: 'kasir', is_active: true }), timeoutMs);
+    timerId = window.setTimeout(
+      () => resolve({ role: null, is_active: false, is_fallback: true }),
+      timeoutMs
+    );
   });
 
   return Promise.race([
-    promise.catch(() => ({ role: 'kasir', is_active: true })),
+    promise.catch(() => ({ role: null, is_active: false, is_fallback: true })),
     timeoutFallback,
   ]).finally(() => {
     if (timerId) window.clearTimeout(timerId);
@@ -41,7 +44,7 @@ function resolveProfileWithTimeout(promise, timeoutMs = 3000) {
 }
 
 export default function AuthCallbackPage() {
-  const { session, refreshProfile } = useAuth();
+  const { session, refreshProfile, signOut } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -76,24 +79,53 @@ export default function AuthCallbackPage() {
       resolvingUserIdRef.current = authUser.id;
 
       const loadedProfile = await resolveProfileWithTimeout(
-        refreshProfile(authUser, { retries: 1, timeoutMs: 3000 }),
-        3000
+        refreshProfile(authUser, { retries: 2, timeoutMs: 4000 }),
+        4500
       );
 
       if (!isMountedRef.current || redirectedRef.current) return;
       redirectedRef.current = true;
 
-      if (loadedProfile && loadedProfile.is_active === false) {
-        showToast('Akun staf Anda saat ini nonaktif. Hubungi Admin.', 'error');
-        navigate('/login', { replace: true });
+      if (!loadedProfile || loadedProfile.is_fallback) {
+        await signOut().catch(() => {});
+        const msg =
+          'Profil akun staf belum berhasil diverifikasi. Silakan coba masuk kembali atau hubungi Admin.';
+        showToast(msg, 'error');
+        navigate('/login', {
+          replace: true,
+          state: { authNotice: { tone: 'error', message: msg } },
+        });
         return;
       }
 
-      const targetRole = loadedProfile?.role || 'kasir';
+      if (loadedProfile.is_active !== true) {
+        await signOut().catch(() => {});
+        const msg =
+          'Akun Google Anda telah tercatat dan sedang menunggu persetujuan serta penetapan peran oleh Admin di halaman Manajemen Staf.';
+        showToast(msg, 'warning');
+        navigate('/login', {
+          replace: true,
+          state: { authNotice: { tone: 'warning', message: msg } },
+        });
+        return;
+      }
+
+      const targetRole = loadedProfile.role;
+      if (!targetRole) {
+        await signOut().catch(() => {});
+        const msg = 'Peran operasional akun Anda belum ditetapkan oleh Admin.';
+        showToast(msg, 'warning');
+        navigate('/login', {
+          replace: true,
+          state: { authNotice: { tone: 'warning', message: msg } },
+        });
+        return;
+      }
+
       showToast(`Berhasil masuk sebagai ${getRoleLabel(targetRole)}.`, 'success');
       navigate(getDefaultRouteForRole(targetRole), { replace: true });
     },
-    [navigate, refreshProfile, showToast]
+    [navigate, refreshProfile, showToast, signOut]
   );
 
   useEffect(() => {

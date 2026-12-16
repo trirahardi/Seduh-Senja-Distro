@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link, Navigate, useNavigate } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, Eye, EyeOff } from 'lucide-react';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { AlertCircle, ArrowLeft, Clock, Eye, EyeOff } from 'lucide-react';
 import { BRAND } from '../config/brand';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
@@ -13,22 +13,38 @@ import ImageWithFallback from '../components/ui/ImageWithFallback';
 import ConfigNoticeBanner from '../components/ui/ConfigNoticeBanner';
 import GoogleAuthButton from '../components/ui/GoogleAuthButton';
 
+const DEMO_ACCOUNTS = [
+  { role: 'Admin', email: 'admin@gmail.com', password: 'admin123' },
+  { role: 'Kasir', email: 'kasir@gmail.com', password: 'kasir123' },
+  { role: 'Dapur', email: 'dapur@gmail.com', password: 'dapur123' },
+  { role: 'Pelayan', email: 'pelayan@gmail.com', password: 'pelayan123' },
+];
+
 export default function LoginPage() {
-  const { user, role, isActive, loading: authLoading, signIn, signInWithGoogle } = useAuth();
+  const { user, role, isActive, loading: authLoading, signIn, signInWithGoogle, signOut } =
+    useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [formError, setFormError] = useState('');
+  const [authNotice, setAuthNotice] = useState(() => location.state?.authNotice || null);
   const [submitting, setSubmitting] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
 
   useEffect(() => {
     document.title = `Masuk Staf | ${BRAND.name}`;
   }, []);
+
+  useEffect(() => {
+    if (location.state?.authNotice) {
+      setAuthNotice(location.state.authNotice);
+    }
+  }, [location.state]);
 
   if (!authLoading && user && isActive && role) {
     return <Navigate to={getDefaultRouteForRole(role)} replace />;
@@ -51,6 +67,7 @@ export default function LoginPage() {
   async function handleSubmit(event) {
     event.preventDefault();
     setFormError('');
+    setAuthNotice(null);
     if (!validate()) return;
 
     setSubmitting(true);
@@ -58,12 +75,27 @@ export default function LoginPage() {
       const result = await signIn({ email, password });
       const loadedProfile = result?.profile;
 
-      if (loadedProfile && loadedProfile.is_active === false) {
-        setFormError('Akun staf Anda saat ini dinonaktifkan. Hubungi Admin bistro.');
+      if (!loadedProfile || loadedProfile.is_fallback) {
+        await signOut().catch(() => {});
+        setFormError('Profil akun staf belum berhasil diverifikasi. Silakan coba lagi.');
         return;
       }
 
-      const targetRole = loadedProfile?.role || 'kasir';
+      if (loadedProfile.is_active !== true) {
+        await signOut().catch(() => {});
+        setFormError(
+          'Akun staf Anda belum aktif atau sedang menunggu persetujuan dan penetapan peran oleh Admin bistro.'
+        );
+        return;
+      }
+
+      const targetRole = loadedProfile.role;
+      if (!targetRole) {
+        await signOut().catch(() => {});
+        setFormError('Peran operasional akun Anda belum ditetapkan oleh Admin.');
+        return;
+      }
+
       showToast(`Berhasil masuk sebagai ${getRoleLabel(targetRole)}.`, 'success');
       navigate(getDefaultRouteForRole(targetRole), { replace: true });
     } catch (error) {
@@ -75,6 +107,7 @@ export default function LoginPage() {
 
   async function handleGoogleLogin() {
     setFormError('');
+    setAuthNotice(null);
     setGoogleLoading(true);
     try {
       await signInWithGoogle();
@@ -87,6 +120,13 @@ export default function LoginPage() {
       showToast(message, 'error');
       setGoogleLoading(false);
     }
+  }
+
+  function handleFillDemoAccount(account) {
+    setEmail(account.email);
+    setPassword(account.password);
+    setFieldErrors({});
+    setFormError('');
   }
 
   return (
@@ -118,7 +158,7 @@ export default function LoginPage() {
               className="inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold text-[#9A4929] hover:underline"
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              Kembali ke Beranda &amp; Simulasi QR
+              Kembali ke Beranda
             </Link>
 
             <div className="mt-4 rounded-2xl border border-[#E8E1D5] bg-white p-6 shadow-sm sm:p-8">
@@ -132,6 +172,24 @@ export default function LoginPage() {
                 Masuk dengan akun Admin, Kasir, Dapur, atau Pelayan. Sistem akan mengarahkan Anda
                 otomatis sesuai peran.
               </p>
+
+              {authNotice?.message && !formError && (
+                <div
+                  role="status"
+                  className={`mt-5 flex items-start gap-2.5 rounded-xl border p-3.5 text-sm ${
+                    authNotice.tone === 'error'
+                      ? 'border-[#FCA5A5] bg-[#FEE2E2] text-[#991B1B]'
+                      : 'border-[#FCD34D] bg-[#FEF3C7] text-[#92400E]'
+                  }`}
+                >
+                  {authNotice.tone === 'error' ? (
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{authNotice.message}</span>
+                </div>
+              )}
 
               {formError && (
                 <div
@@ -245,13 +303,36 @@ export default function LoginPage() {
                 disabled={submitting}
                 onClick={handleGoogleLogin}
               />
+              <p className="mt-2 text-center text-[11px] leading-relaxed text-[#6B5B53]">
+                Akun Google baru otomatis berstatus menunggu persetujuan dan penetapan peran oleh
+                Admin sebelum dapat mengakses sistem.
+              </p>
 
-              <p className="mt-6 rounded-xl bg-[#FAF7F2] px-3.5 py-2.5 text-xs leading-relaxed text-[#6B5B53]">
-                Pelanggan tidak perlu masuk. Pindai QR Code pada meja atau gunakan{' '}
-                <Link to="/" className="font-semibold text-[#9A4929] hover:underline">
-                  Simulasi Meja QR
-                </Link>{' '}
-                di Beranda untuk memesan menu.
+              <div className="mt-5 rounded-xl border border-[#E8E1D5] bg-[#FAF7F2] p-3.5">
+                <p className="text-xs font-bold text-[#2C1E1A]">
+                  Akun Demo Staf (Klik untuk Isi Otomatis)
+                </p>
+                <div className="mt-2.5 grid grid-cols-2 gap-2">
+                  {DEMO_ACCOUNTS.map((acc) => (
+                    <button
+                      key={acc.role}
+                      type="button"
+                      disabled={submitting || googleLoading}
+                      onClick={() => handleFillDemoAccount(acc)}
+                      className="flex min-h-[44px] flex-col items-start justify-center rounded-lg border border-[#E8E1D5] bg-white px-3 py-1.5 text-left transition-colors hover:bg-[#F3EDE2] disabled:opacity-60"
+                    >
+                      <span className="text-xs font-bold text-[#9A4929]">{acc.role}</span>
+                      <span className="max-w-full truncate text-[11px] text-[#6B5B53]">
+                        {acc.email}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <p className="mt-4 rounded-xl bg-[#FAF7F2] px-3.5 py-2.5 text-xs leading-relaxed text-[#6B5B53]">
+                Pelanggan tidak perlu masuk. Pemesanan menu dilakukan langsung dengan memindai QR
+                Code yang tertera di meja Anda.
               </p>
             </div>
           </div>

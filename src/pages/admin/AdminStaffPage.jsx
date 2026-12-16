@@ -99,8 +99,10 @@ export default function AdminStaffPage() {
 
       if (updateError) throw updateError;
       showToast(
-        `${staff.nama} ${nextActive ? 'diaktifkan kembali' : 'dinonaktifkan'}.`,
-        'info'
+        nextActive
+          ? `${staff.nama} diaktifkan sebagai ${getRoleLabel(staff.role)}.`
+          : `${staff.nama} dinonaktifkan.`,
+        nextActive ? 'success' : 'info'
       );
       setDeactivateTarget(null);
       await loadStaff();
@@ -130,9 +132,10 @@ export default function AdminStaffPage() {
       <div className="mb-5 flex items-start gap-3 rounded-xl border border-[#BAE6FD] bg-[#E0F2FE] p-4 text-sm text-[#075985]">
         <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
         <p className="leading-relaxed">
-          Akun staf baru yang dibuat melalui Supabase Authentication atau masuk pertama kali dengan
-          Google OAuth otomatis tampil pada tabel ini (peran bawaan: Kasir). Admin dapat langsung
-          mengatur peran maupun menonaktifkan aksesnya di bawah ini.
+          Akun staf baru yang masuk pertama kali melalui Google OAuth otomatis tercatat dengan
+          status <strong>Nonaktif (Menunggu Persetujuan)</strong>. Tetapkan peran operasionalnya
+          (Admin, Kasir, Dapur, atau Pelayan) lalu aktifkan saklar status di bawah ini agar akun
+          tersebut dapat mengakses sistem.
         </p>
       </div>
 
@@ -174,6 +177,9 @@ export default function AdminStaffPage() {
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="font-bold text-[#2C1E1A]">{staff.nama}</p>
                           {isSelf && <StatusBadge label="Akun Anda" tone="info" />}
+                          {!staff.is_active && (
+                            <StatusBadge label="Menunggu Aktivasi" tone="warning" />
+                          )}
                         </div>
                         <p className="text-xs text-[#6B5B53]">{staff.email}</p>
                       </td>

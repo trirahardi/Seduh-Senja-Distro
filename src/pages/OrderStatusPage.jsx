@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Check,
@@ -20,6 +20,7 @@ import {
   translateSupabaseError,
 } from '../utils/format';
 import { clearStoredTableSession, readStoredTableSession } from '../utils/tableSession';
+import { ensureOrderSyncConnected, subscribeOrderSync } from '../utils/realtimeSync';
 import GuestLayout from '../components/layout/GuestLayout';
 import StatusBadge from '../components/ui/StatusBadge';
 import { OrderListSkeleton } from '../components/ui/Skeleton';
@@ -106,13 +107,24 @@ function StatusStepper({ statusPesanan, alasanBatal }) {
 
 export default function OrderStatusPage() {
   const navigate = useNavigate();
-  const [storedSession] = useState(() => readStoredTableSession());
+  const [storedSession, setStoredSession] = useState(() => readStoredTableSession());
   const [sesiInfo, setSesiInfo] = useState(null);
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [realtimeStatus, setRealtimeStatus] = useState('CLOSED');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const inFlightRef = useRef(false);
+  const pendingRefetchRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const mejaIdRef = useRef(storedSession?.meja_id || null);
+
+  useEffect(() => {
+    if (sesiInfo?.meja_id) {
+      mejaIdRef.current = sesiInfo.meja_id;
+    }
+  }, [sesiInfo]);
 
   useEffect(() => {
     document.title = `Status Pesanan | ${BRAND.name}`;
@@ -131,8 +143,18 @@ export default function OrderStatusPage() {
         return;
       }
 
-      if (!silent) setLoading(true);
-      setError('');
+      if (silent && inFlightRef.current) {
+        pendingRefetchRef.current = true;
+        return;
+      }
+
+      const reqSeq = ++requestSeqRef.current;
+      inFlightRef.current = true;
+
+      if (!silent) {
+        setLoading(true);
+        setError('');
+      }
 
       try {
         const { data, error: rpcError } = await supabase.rpc('get_session_orders', {
@@ -140,13 +162,34 @@ export default function OrderStatusPage() {
         });
 
         if (rpcError) throw rpcError;
-        setSesiInfo(data?.sesi || null);
+        if (reqSeq !== requestSeqRef.current) return;
+
+        if (!data?.sesi) {
+          clearStoredTableSession();
+          setStoredSession(null);
+          setSesiInfo(null);
+          setOrders([]);
+          setError('');
+          return;
+        }
+
+        setSesiInfo(data.sesi);
         setOrders(Array.isArray(data?.pesanan) ? data.pesanan : []);
+        setError('');
         setLastSyncedAt(new Date());
       } catch (err) {
-        setError(translateSupabaseError(err, 'Gagal memuat status pesanan meja Anda.'));
+        if (reqSeq === requestSeqRef.current && !silent) {
+          setError(translateSupabaseError(err, 'Gagal memuat status pesanan meja Anda.'));
+        }
       } finally {
-        if (!silent) setLoading(false);
+        if (reqSeq === requestSeqRef.current) {
+          inFlightRef.current = false;
+          if (!silent) setLoading(false);
+          if (pendingRefetchRef.current) {
+            pendingRefetchRef.current = false;
+            fetchOrders({ silent: true });
+          }
+        }
       }
     },
     [storedSession]
@@ -156,14 +199,47 @@ export default function OrderStatusPage() {
     fetchOrders({ silent: false });
   }, [fetchOrders]);
 
-  // Auto-refresh status pesanan setiap 5 detik.
+  // Sinkronisasi instan via Supabase Realtime Broadcast saat Kasir/Dapur/Pelayan memperbarui status.
   useEffect(() => {
     if (!storedSession?.session_token || !isSupabaseConfigured) return undefined;
-    const pollId = window.setInterval(() => {
-      fetchOrders({ silent: true });
-    }, 5000);
-    return () => window.clearInterval(pollId);
+    return subscribeOrderSync(
+      (payload) => {
+        const myMejaId = mejaIdRef.current;
+        if (!payload?.mejaId || !myMejaId || Number(payload.mejaId) === Number(myMejaId)) {
+          fetchOrders({ silent: true });
+        }
+      },
+      { onStatusChange: setRealtimeStatus }
+    );
   }, [storedSession, fetchOrders]);
+
+  // Fallback polling adaptif + refresh instan saat layar HP aktif kembali atau jaringan tersambung lagi.
+  useEffect(() => {
+    if (!storedSession?.session_token || !isSupabaseConfigured) return undefined;
+    const pollMs = realtimeStatus === 'SUBSCRIBED' ? 10000 : 3000;
+    const pollId = window.setInterval(() => {
+      if (!document.hidden) {
+        fetchOrders({ silent: true });
+      }
+    }, pollMs);
+
+    const handleResume = () => {
+      if (!document.hidden) {
+        ensureOrderSyncConnected();
+        fetchOrders({ silent: true });
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('online', handleResume);
+    return () => {
+      window.clearInterval(pollId);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('online', handleResume);
+    };
+  }, [storedSession, fetchOrders, realtimeStatus]);
 
   // Detak hitung mundur 1 detik untuk batas waktu pembayaran 15 menit.
   useEffect(() => {
@@ -179,19 +255,37 @@ export default function OrderStatusPage() {
   }
 
   return (
-    <GuestLayout>
+    <GuestLayout
+      mode="table"
+      tableNumber={sesiInfo?.nomor_meja || storedSession?.nomor_meja}
+    >
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 md:py-12">
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E8E1D5] pb-5">
           <div>
             <h1 className="font-display text-3xl font-bold text-[#2C1E1A] sm:text-4xl">
               Pelacakan Status Pesanan
             </h1>
-            <p className="mt-1.5 text-sm text-[#6B5B53]">
-              {sesiInfo
-                ? `Meja ${sesiInfo.nomor_meja} • Pembaruan otomatis setiap 5 detik.`
-                : 'Pantau progres pembayaran dan persiapan dapur pesanan meja Anda.'}
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm text-[#6B5B53]">
+              {sesiInfo ? (
+                <>
+                  {realtimeStatus === 'SUBSCRIBED' && (
+                    <span
+                      className="inline-block h-2 w-2 rounded-full bg-[#1E5631]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    Meja {sesiInfo.nomor_meja} &bull;{' '}
+                    {realtimeStatus === 'SUBSCRIBED'
+                      ? 'Pembaruan real-time aktif.'
+                      : 'Pembaruan otomatis setiap 3 detik.'}
+                  </span>
+                </>
+              ) : (
+                <span>Pantau progres pembayaran dan persiapan dapur pesanan meja Anda.</span>
+              )}
               {lastSyncedAt && (
-                <span className="ml-1 tabular-nums">
+                <span className="tabular-nums">
                   (Terakhir diperbarui {lastSyncedAt.toLocaleTimeString('id-ID')})
                 </span>
               )}
@@ -227,8 +321,8 @@ export default function OrderStatusPage() {
             <EmptyState
               icon={QrCode}
               title="Belum ada sesi meja aktif di perangkat ini"
-              description="Pindai QR Code pada meja Anda atau pilih meja pada halaman Simulasi QR untuk mulai memesan dan memantau status."
-              actionLabel="Buka Simulasi Meja QR"
+              description="Pindai QR Code yang tersedia di meja Anda untuk mulai memesan dan memantau status hidangan secara real-time."
+              actionLabel="Lihat Daftar Menu"
               actionTo="/"
             />
           </div>

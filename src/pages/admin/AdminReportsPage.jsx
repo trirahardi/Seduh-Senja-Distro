@@ -42,6 +42,47 @@ function buildLastSevenDaysList() {
   return list;
 }
 
+async function fetchBestSellersFallback(startDate, endDate, limit = 8) {
+  let query = supabase
+    .from('detail_pesanan')
+    .select(
+      'menu_id, jumlah, subtotal, status_item, menu(nama, harga, kategori(nama_kategori)), pesanan!inner(status_pesanan), pembayaran!inner(status_pembayaran, waktu_bayar)'
+    )
+    .eq('pembayaran.status_pembayaran', 'lunas')
+    .in('status_item', ['antre_dapur', 'diproses', 'siap', 'diantar'])
+    .in('pesanan.status_pesanan', ['Dibayar', 'Diproses', 'Siap', 'Diantar', 'Selesai']);
+
+  if (startDate) query = query.gte('pembayaran.waktu_bayar', `${startDate}T00:00:00+07:00`);
+  if (endDate) query = query.lte('pembayaran.waktu_bayar', `${endDate}T23:59:59.999+07:00`);
+
+  const { data, error } = await query;
+  if (error) throw error;
+
+  const grouped = new Map();
+  (data || []).forEach((row) => {
+    const key = row.menu_id;
+    const prev = grouped.get(key) || {
+      menu_id: row.menu_id,
+      nama_menu: row.menu?.nama || `Menu #${row.menu_id}`,
+      nama_kategori: row.menu?.kategori?.nama_kategori || '-',
+      harga: Number(row.menu?.harga || 0),
+      total_terjual: 0,
+      total_omzet: 0,
+    };
+    prev.total_terjual += Number(row.jumlah || 0);
+    prev.total_omzet += Number(row.subtotal || 0);
+    grouped.set(key, prev);
+  });
+
+  return Array.from(grouped.values())
+    .sort((a, b) => {
+      if (b.total_terjual !== a.total_terjual) return b.total_terjual - a.total_terjual;
+      if (b.total_omzet !== a.total_omzet) return b.total_omzet - a.total_omzet;
+      return a.nama_menu.localeCompare(b.nama_menu, 'id');
+    })
+    .slice(0, limit);
+}
+
 export default function AdminReportsPage() {
   const { showToast } = useToast();
   const today = getTodayDateString();
@@ -98,7 +139,7 @@ export default function AdminReportsPage() {
         .eq('status_pembayaran', 'refund');
 
       if (startDate) refundQuery = refundQuery.gte('waktu_bayar', `${startDate}T00:00:00+07:00`);
-      if (endDate) refundQuery = refundQuery.lte('waktu_bayar', `${endDate}T23:59:59+07:00`);
+      if (endDate) refundQuery = refundQuery.lte('waktu_bayar', `${endDate}T23:59:59.999+07:00`);
 
       const [salesRes, sevenRes, bestRes, cancelRes, refundRes] = await Promise.all([
         salesQuery,
@@ -107,23 +148,37 @@ export default function AdminReportsPage() {
           .select('tanggal, omzet_bersih')
           .gte('tanggal', sevenDaysStart)
           .lte('tanggal', today),
-        supabase
-          .from('v_menu_terlaris')
-          .select('menu_id, nama_menu, nama_kategori, harga, total_terjual, total_omzet')
-          .limit(8),
+        supabase.rpc('get_best_selling_menus', {
+          p_start_date: startDate || null,
+          p_end_date: endDate || null,
+          p_limit: 8,
+        }),
         cancelQuery,
         refundQuery,
       ]);
 
       if (salesRes.error) throw salesRes.error;
       if (sevenRes.error) throw sevenRes.error;
-      if (bestRes.error) throw bestRes.error;
       if (cancelRes.error) throw cancelRes.error;
       if (refundRes.error) throw refundRes.error;
 
+      let resolvedBestSellers = [];
+      if (bestRes.error) {
+        const isMissingRpc =
+          bestRes.error.code === 'PGRST202' ||
+          String(bestRes.error.message || '').includes('get_best_selling_menus');
+        if (isMissingRpc) {
+          resolvedBestSellers = await fetchBestSellersFallback(startDate, endDate, 8);
+        } else {
+          throw bestRes.error;
+        }
+      } else {
+        resolvedBestSellers = bestRes.data || [];
+      }
+
       setDailySales(salesRes.data || []);
       setSevenDayRaw(sevenRes.data || []);
-      setBestSellers(bestRes.data || []);
+      setBestSellers(resolvedBestSellers);
       setCancelledOrders(cancelRes.data || []);
       setRefundTotal(
         (refundRes.data || []).reduce((sum, row) => sum + Number(row.total_tagihan || 0), 0)
@@ -458,7 +513,7 @@ export default function AdminReportsPage() {
                 <div>
                   <h2 className="text-base font-bold text-[#2C1E1A]">Menu Terlaris</h2>
                   <p className="text-xs text-[#6B5B53]">
-                    Sumber: view v_menu_terlaris (pesanan dibayar &amp; valid).
+                    Mengikuti rentang tanggal dipilih (pembayaran lunas, tanpa refund).
                   </p>
                 </div>
                 <TrendingUp className="h-5 w-5 text-[#9A4929]" aria-hidden="true" />

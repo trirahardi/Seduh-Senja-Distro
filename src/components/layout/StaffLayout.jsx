@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
   BellRing,
@@ -7,7 +7,6 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
-  ExternalLink,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -226,16 +225,6 @@ export default function StaffLayout({ title, subtitle, actions, children }) {
               </div>
             )}
             <div className="flex flex-col gap-1.5">
-              <Link
-                to="/"
-                title={collapsed ? 'Portal Tamu QR' : undefined}
-                className={`flex min-h-[44px] items-center gap-2.5 rounded-xl px-3 text-sm font-medium text-[#2C1E1A] hover:bg-white/70 ${
-                  collapsed ? 'justify-center px-2' : ''
-                }`}
-              >
-                <ExternalLink className="h-4 w-4 shrink-0 text-[#6B5B53]" aria-hidden="true" />
-                {collapsed ? <span className="sr-only">Portal Tamu QR</span> : <span>Portal Tamu QR</span>}
-              </Link>
               <button
                 type="button"
                 title={collapsed ? 'Keluar' : undefined}
@@ -313,17 +302,10 @@ export default function StaffLayout({ title, subtitle, actions, children }) {
                 </div>
                 <nav className="flex-1 overflow-y-auto px-3 py-4">{renderNavItems(false)}</nav>
                 <div className="border-t border-[#E8E1D5] p-3">
-                  <Link
-                    to="/"
-                    className="flex min-h-[44px] items-center gap-2.5 rounded-xl px-3 text-sm font-medium text-[#2C1E1A] hover:bg-white/70"
-                  >
-                    <ExternalLink className="h-4 w-4 text-[#6B5B53]" aria-hidden="true" />
-                    Portal Tamu QR
-                  </Link>
                   <button
                     type="button"
                     onClick={handleSignOut}
-                    className="mt-1 flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-semibold text-[#991B1B] hover:bg-[#FEE2E2]"
+                    className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-semibold text-[#991B1B] hover:bg-[#FEE2E2]"
                   >
                     <LogOut className="h-4 w-4" aria-hidden="true" />
                     Keluar

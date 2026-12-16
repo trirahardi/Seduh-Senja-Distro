@@ -52,7 +52,7 @@ function NotFoundPage() {
             to="/"
             className="inline-flex min-h-[44px] items-center rounded-xl bg-[#B85C38] px-5 text-sm font-semibold text-white hover:bg-[#9A4929]"
           >
-            Ke Beranda &amp; Simulasi QR
+            Kembali ke Beranda
           </Link>
           <Link
             to="/login"

@@ -1,45 +1,60 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { QRCodeSVG } from 'qrcode.react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import {
-  Armchair,
-  ClipboardList,
   Clock,
-  LogIn,
+  Mail,
   MapPin,
   Phone,
-  QrCode,
-  RefreshCw,
+  Search,
+  UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import { BRAND } from '../config/brand';
 import { isSupabaseConfigured, supabase, SUPABASE_CONFIG_ERROR } from '../lib/supabase';
-import { useAuth } from '../contexts/AuthContext';
-import {
-  getDefaultRouteForRole,
-  getMejaStatusMeta,
-  getRoleLabel,
-  translateSupabaseError,
-} from '../utils/format';
-import { readStoredTableSession } from '../utils/tableSession';
+import { formatRupiah, translateSupabaseError } from '../utils/format';
+import { readStoredTableSession, TABLE_SESSION_EVENT } from '../utils/tableSession';
 import GuestLayout from '../components/layout/GuestLayout';
 import ImageWithFallback from '../components/ui/ImageWithFallback';
 import StatusBadge from '../components/ui/StatusBadge';
+import { MenuCardSkeletonGrid } from '../components/ui/Skeleton';
 import ErrorState from '../components/ui/ErrorState';
 import EmptyState from '../components/ui/EmptyState';
 
 export default function HomePage() {
-  const { user, role } = useAuth();
-  const [tables, setTables] = useState([]);
+  const location = useLocation();
+  const [categories, setCategories] = useState([]);
+  const [menus, setMenus] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [storedSession, setStoredSession] = useState(() => readStoredTableSession());
 
   useEffect(() => {
-    document.title = `${BRAND.name} | Pemesanan QR Code Meja`;
+    document.title = `${BRAND.name} | Hidangan Nusantara & Kopi Pilihan`;
     setStoredSession(readStoredTableSession());
   }, []);
 
-  const loadTables = useCallback(async () => {
+  useEffect(() => {
+    const syncSession = () => setStoredSession(readStoredTableSession());
+    window.addEventListener(TABLE_SESSION_EVENT, syncSession);
+    window.addEventListener('storage', syncSession);
+    return () => {
+      window.removeEventListener(TABLE_SESSION_EVENT, syncSession);
+      window.removeEventListener('storage', syncSession);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!location.hash) return;
+    const targetId = location.hash.replace(/^#/, '');
+    const el = document.getElementById(targetId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [location.hash]);
+
+  const loadCatalog = useCallback(async () => {
     setLoading(true);
     setError('');
 
@@ -50,45 +65,75 @@ export default function HomePage() {
     }
 
     try {
-      const { data, error: fetchError } = await supabase
-        .from('meja')
-        .select('id, nomor_meja, kapasitas, qr_token, status, is_active')
-        .eq('is_active', true)
-        .order('nomor_meja', { ascending: true });
+      const [catRes, menuRes] = await Promise.all([
+        supabase
+          .from('kategori')
+          .select('id, nama_kategori')
+          .eq('is_active', true)
+          .order('id', { ascending: true }),
+        supabase
+          .from('menu')
+          .select('id, kategori_id, nama, harga, deskripsi, foto, status_tersedia, kategori(nama_kategori)')
+          .eq('is_active', true)
+          .order('kategori_id', { ascending: true })
+          .order('nama', { ascending: true }),
+      ]);
 
-      if (fetchError) throw fetchError;
-      setTables(data || []);
+      if (catRes.error) throw catRes.error;
+      if (menuRes.error) throw menuRes.error;
+
+      setCategories(catRes.data || []);
+      setMenus(
+        (menuRes.data || []).map((row) => ({
+          ...row,
+          harga: Number(row.harga),
+          nama_kategori: row.kategori?.nama_kategori || 'Menu',
+        }))
+      );
     } catch (err) {
-      setError(translateSupabaseError(err, 'Gagal memuat daftar meja QR dari database.'));
+      setError(translateSupabaseError(err, 'Gagal memuat daftar menu dari database.'));
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadTables();
-  }, [loadTables]);
+    loadCatalog();
+  }, [loadCatalog]);
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const filteredMenus = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return menus.filter((item) => {
+      const catMatch =
+        selectedCategory === 'all' || String(item.kategori_id) === String(selectedCategory);
+      if (!catMatch) return false;
+      if (!q) return true;
+      return (
+        item.nama.toLowerCase().includes(q) ||
+        (item.deskripsi || '').toLowerCase().includes(q) ||
+        item.nama_kategori.toLowerCase().includes(q)
+      );
+    });
+  }, [menus, selectedCategory, searchQuery]);
 
   return (
-    <GuestLayout>
+    <GuestLayout mode="public">
       {storedSession && (
         <div className="border-b border-[#B7DFC2] bg-[#E6F4EA] px-4 py-3 text-sm text-[#1E5631]">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
             <p className="font-medium">
-              Anda memiliki sesi aktif pada <strong>Meja {storedSession.nomor_meja}</strong>.
+              Sesi meja Anda sedang aktif pada <strong>Meja {storedSession.nomor_meja}</strong>.
             </p>
             <div className="flex flex-wrap gap-2">
               <Link
                 to="/pesan"
-                className="inline-flex min-h-[44px] items-center rounded-xl bg-[#1E5631] px-4 text-xs font-semibold text-white hover:bg-[#164225]"
+                className="inline-flex min-h-[44px] items-center rounded-xl bg-[#1E5631] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#164225]"
               >
-                Buka Menu Meja {storedSession.nomor_meja}
+                Lanjut Pesan (Meja {storedSession.nomor_meja})
               </Link>
               <Link
                 to="/status"
-                className="inline-flex min-h-[44px] items-center rounded-xl border border-[#1E5631]/30 bg-white px-4 text-xs font-semibold text-[#1E5631] hover:bg-[#FAF7F2]"
+                className="inline-flex min-h-[44px] items-center rounded-xl border border-[#1E5631]/30 bg-white px-4 text-xs font-semibold text-[#1E5631] transition-colors hover:bg-[#FAF7F2]"
               >
                 Pantau Status Pesanan
               </Link>
@@ -100,34 +145,43 @@ export default function HomePage() {
       <section className="border-b border-[#E8E1D5]">
         <div className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-8 px-4 py-10 sm:px-6 md:py-16 lg:grid-cols-12 lg:gap-12">
           <div className="lg:col-span-6">
-            <h1 className="font-display text-[clamp(2rem,4vw,3.2rem)] font-bold leading-[1.15] tracking-tight text-[#2C1E1A]">
-              Pesan Menu Langsung dari QR Code Meja Anda
+            <p className="text-xs font-bold tracking-widest text-[#9A4929] uppercase">
+              {BRAND.name}
+            </p>
+            <h1 className="mt-2 font-display text-[clamp(2rem,4vw,3.2rem)] font-bold leading-[1.15] tracking-tight text-[#2C1E1A]">
+              Hidangan Nusantara Hangat &amp; Seduhan Kopi Pilihan
             </h1>
             <p className="mt-4 max-w-xl text-base leading-relaxed text-[#6B5B53]">
-              {BRAND.tagline} Cukup pindai QR di meja tanpa perlu membuat akun, kirim pesanan
-              dengan catatan khusus, bayar di kasir, dan pantau progres dapur secara berkala.
+              {BRAND.tagline} Disiapkan segar setiap hari dengan racikan rempah khas dan biji kopi
+              pilihan dalam suasana ruang makan yang tenang dan bersahabat.
             </p>
 
-            <div className="mt-5 flex items-center gap-2 text-sm font-medium text-[#2C1E1A]">
-              <Clock className="h-4 w-4 shrink-0 text-[#9A4929]" aria-hidden="true" />
-              <span>{BRAND.openingHours}</span>
+            <div className="mt-5 space-y-2 text-sm font-medium text-[#2C1E1A]">
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4 shrink-0 text-[#9A4929]" aria-hidden="true" />
+                <span>{BRAND.openingHours}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <MapPin className="h-4 w-4 shrink-0 text-[#9A4929]" aria-hidden="true" />
+                <span>{BRAND.address}</span>
+              </div>
             </div>
 
             <div className="mt-7 flex flex-col gap-3 sm:flex-row">
               <a
-                href="#simulasi-qr"
+                href="#menu"
                 className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#B85C38] px-6 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#9A4929]"
               >
-                <QrCode className="h-4 w-4" aria-hidden="true" />
-                Simulasi Scan QR Meja
+                <UtensilsCrossed className="h-4 w-4" aria-hidden="true" />
+                Lihat Daftar Menu
               </a>
-              <Link
-                to={user && role ? getDefaultRouteForRole(role) : '/login'}
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-[#2C1E1A]/25 bg-white px-6 py-3 text-sm font-semibold text-[#2C1E1A] transition-colors hover:bg-[#F3EDE2]"
+              <a
+                href="#kunjungan"
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-[#2C1E1A]/20 bg-white px-6 py-3 text-sm font-semibold text-[#2C1E1A] transition-colors hover:bg-[#F3EDE2]"
               >
-                <LogIn className="h-4 w-4 text-[#9A4929]" aria-hidden="true" />
-                {user && role ? `Buka Panel ${getRoleLabel(role)}` : 'Masuk Staf Operasional'}
-              </Link>
+                <MapPin className="h-4 w-4 text-[#9A4929]" aria-hidden="true" />
+                Jam Buka &amp; Lokasi
+              </a>
             </div>
           </div>
 
@@ -146,164 +200,217 @@ export default function HomePage() {
         </div>
       </section>
 
-      <section id="simulasi-qr" className="mx-auto max-w-6xl px-4 py-12 sm:px-6 md:py-16">
-        <div className="mb-8 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <section
+        id="menu"
+        className="scroll-mt-24 mx-auto max-w-6xl px-4 py-12 sm:px-6 md:py-16"
+      >
+        <div className="flex flex-col gap-4 border-b border-[#E8E1D5] pb-6 md:flex-row md:items-end md:justify-between">
           <div>
             <h2 className="font-display text-2xl font-bold text-[#2C1E1A] sm:text-3xl">
-              Simulasi Meja QR Code
+              Daftar Menu
             </h2>
             <p className="mt-1.5 max-w-2xl text-sm text-[#6B5B53]">
-              Pilih salah satu meja di bawah ini untuk mencoba langsung pengalaman pindai QR di
-              browser, atau pindai kode QR pada kartu meja menggunakan kamera ponsel.
+              Jelajahi pilihan makanan utama, kudapan, serta seduhan kopi dan minuman segar kami.
+              Pemesanan dine-in dilakukan langsung melalui QR Code yang tersedia di setiap meja.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={loadTables}
-            disabled={loading}
-            className="inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-xl border border-[#E8E1D5] bg-white px-4 text-sm font-semibold text-[#2C1E1A] hover:bg-[#F3EDE2]"
-          >
-            <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            Segarkan Meja
-          </button>
+
+          <div className="relative w-full md:w-72">
+            <label htmlFor="home-menu-search" className="sr-only">
+              Cari hidangan atau minuman
+            </label>
+            <Search
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B5B53]"
+              aria-hidden="true"
+            />
+            <input
+              id="home-menu-search"
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari menu..."
+              className="min-h-[44px] w-full rounded-lg border border-[#E8E1D5] bg-white py-2 pr-11 pl-10 text-sm text-[#2C1E1A]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Hapus pencarian"
+                className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center text-[#6B5B53] hover:text-[#2C1E1A]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
 
-        {loading && (
-          <div
-            role="status"
-            aria-label="Memuat daftar meja QR"
-            className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4"
+        <div
+          role="group"
+          aria-label="Filter kategori menu"
+          className="mt-5 flex gap-2 overflow-x-auto pb-2"
+        >
+          <button
+            type="button"
+            aria-pressed={selectedCategory === 'all'}
+            onClick={() => setSelectedCategory('all')}
+            className={`min-h-[44px] shrink-0 rounded-full border px-4 text-sm font-semibold transition-colors ${
+              selectedCategory === 'all'
+                ? 'border-[#B85C38] bg-[#B85C38] text-white'
+                : 'border-[#E8E1D5] bg-white text-[#2C1E1A] hover:bg-[#F3EDE2]'
+            }`}
           >
-            <span className="sr-only">Memuat daftar meja QR...</span>
-            {[1, 2, 3, 4].map((idx) => (
-              <div key={idx} className="h-64 animate-pulse rounded-2xl border border-[#E8E1D5] bg-white" />
-            ))}
-          </div>
-        )}
+            Semua Menu
+          </button>
+          {categories.map((cat) => {
+            const active = String(selectedCategory) === String(cat.id);
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setSelectedCategory(String(cat.id))}
+                className={`min-h-[44px] shrink-0 rounded-full border px-4 text-sm font-semibold transition-colors ${
+                  active
+                    ? 'border-[#B85C38] bg-[#B85C38] text-white'
+                    : 'border-[#E8E1D5] bg-white text-[#2C1E1A] hover:bg-[#F3EDE2]'
+                }`}
+              >
+                {cat.nama_kategori}
+              </button>
+            );
+          })}
+        </div>
 
-        {!loading && error && (
-          <ErrorState
-            title="Daftar meja QR belum dapat dimuat"
-            message={error}
-            onRetry={loadTables}
-          />
-        )}
+        <div className="mt-6">
+          {loading && <MenuCardSkeletonGrid count={6} />}
 
-        {!loading && !error && tables.length === 0 && (
-          <EmptyState
-            icon={Armchair}
-            title="Belum ada meja aktif"
-            description="Pastikan skema 9 tabel supabase/schema.sql telah dijalankan di Supabase SQL Editor."
-            actionLabel="Coba Muat Ulang"
-            onAction={loadTables}
-          />
-        )}
+          {!loading && error && (
+            <ErrorState
+              title="Daftar menu belum dapat dimuat"
+              message={error}
+              onRetry={loadCatalog}
+            />
+          )}
 
-        {!loading && !error && tables.length > 0 && (
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-            {tables.map((meja) => {
-              const statusMeta = getMejaStatusMeta(meja.status);
-              const relativeTarget = `/pesan?meja=${meja.id}&token=${encodeURIComponent(
-                meja.qr_token
-              )}`;
-              const fullQrUrl = `${origin}${relativeTarget}`;
+          {!loading && !error && filteredMenus.length === 0 && (
+            <EmptyState
+              icon={UtensilsCrossed}
+              title="Menu tidak ditemukan"
+              description={
+                searchQuery || selectedCategory !== 'all'
+                  ? 'Coba ubah kata kunci pencarian atau pilih kategori lain.'
+                  : 'Daftar menu sedang diperbarui oleh tim dapur kami.'
+              }
+              actionLabel={searchQuery || selectedCategory !== 'all' ? 'Tampilkan Semua Menu' : 'Muat Ulang'}
+              onAction={() => {
+                if (searchQuery || selectedCategory !== 'all') {
+                  setSearchQuery('');
+                  setSelectedCategory('all');
+                } else {
+                  loadCatalog();
+                }
+              }}
+            />
+          )}
 
-              return (
+          {!loading && !error && filteredMenus.length > 0 && (
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredMenus.map((item) => (
                 <article
-                  key={meja.id}
-                  className="flex flex-col justify-between rounded-2xl border border-[#E8E1D5] bg-white p-5 shadow-sm"
+                  key={item.id}
+                  className="flex flex-col overflow-hidden rounded-2xl border border-[#E8E1D5] bg-white shadow-sm"
                 >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <h3 className="text-base font-bold text-[#2C1E1A]">
-                          Meja {meja.nomor_meja}
-                        </h3>
-                        <p className="text-xs text-[#6B5B53] tabular-nums">
-                          Kapasitas {meja.kapasitas} orang
-                        </p>
+                  <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#F3EDE2]">
+                    <ImageWithFallback
+                      src={item.foto || BRAND.fallbackMenuImage}
+                      alt={item.nama}
+                      className={`h-full w-full object-cover ${
+                        item.status_tersedia ? '' : 'opacity-60 grayscale'
+                      }`}
+                    />
+                    {!item.status_tersedia && (
+                      <div className="absolute right-3 top-3">
+                        <StatusBadge label="Habis" tone="danger" />
                       </div>
-                      <StatusBadge label={statusMeta.label} tone={statusMeta.tone} />
-                    </div>
-
-                    <div className="my-4 flex justify-center rounded-xl border border-[#E8E1D5] bg-[#FAF7F2] p-3">
-                      <QRCodeSVG
-                        value={fullQrUrl}
-                        size={112}
-                        bgColor="#FAF7F2"
-                        fgColor="#2C1E1A"
-                        level="M"
-                      />
-                    </div>
+                    )}
                   </div>
 
-                  <Link
-                    to={relativeTarget}
-                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#B85C38] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#9A4929]"
-                  >
-                    <QrCode className="h-4 w-4" aria-hidden="true" />
-                    Coba Scan Meja {meja.nomor_meja}
-                  </Link>
+                  <div className="flex flex-1 flex-col justify-between p-5">
+                    <div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#9A4929]">
+                            {item.nama_kategori}
+                          </p>
+                          <h3 className="mt-0.5 text-base font-bold text-[#2C1E1A]">
+                            {item.nama}
+                          </h3>
+                        </div>
+                        <p className="shrink-0 text-base font-bold text-[#2C1E1A] tabular-nums">
+                          {formatRupiah(item.harga)}
+                        </p>
+                      </div>
+
+                      {item.deskripsi && (
+                        <p className="mt-2.5 text-sm leading-relaxed text-[#6B5B53]">
+                          {item.deskripsi}
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </article>
-              );
-            })}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
+        </div>
       </section>
 
-      <section className="border-t border-[#E8E1D5] bg-white">
-        <div className="mx-auto grid max-w-6xl grid-cols-1 gap-8 px-4 py-12 sm:px-6 md:py-16 lg:grid-cols-12">
-          <div className="lg:col-span-7">
+      <section
+        id="kunjungan"
+        className="scroll-mt-24 border-t border-[#E8E1D5] bg-white"
+      >
+        <div className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-8 px-4 py-12 sm:px-6 md:py-16 lg:grid-cols-12">
+          <div className="lg:col-span-6">
             <h2 className="font-display text-2xl font-bold text-[#2C1E1A] sm:text-3xl">
-              Alur Pemesanan Cepat dan Transparan
+              Kunjungi {BRAND.name}
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-[#6B5B53] sm:text-base">
-              Pindai QR permanen di meja untuk membuka sesi meja aktif tanpa login. Pilih hidangan
-              beserta catatan khusus per item, kirim pesanan, lalu selesaikan pembayaran di kasir
-              dalam 15 menit. Setelah dibayar, pesanan langsung masuk ke layar dapur, diantar oleh
-              pelayan saat siap, dan Anda dapat menambah pesanan batch baru kapan saja selama sesi
-              meja masih berlangsung.
+              Nikmati santap siang bersama rekan kerja, kopi sore yang tenang, hingga makan malam
+              hangat bersama keluarga di ruang makan kami. Saat berkunjung, seluruh pemesanan
+              hidangan dan minuman tersedia praktis melalui QR Code di meja Anda.
             </p>
-            <div className="mt-6 flex flex-wrap gap-3">
-              <Link
-                to="/status"
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#E8E1D5] bg-[#FAF7F2] px-5 text-sm font-semibold text-[#2C1E1A] hover:bg-[#F3EDE2]"
-              >
-                <ClipboardList className="h-4 w-4 text-[#9A4929]" aria-hidden="true" />
-                Lacak Status Pesanan
-              </Link>
-              <Link
-                to="/login"
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#E8E1D5] bg-white px-5 text-sm font-semibold text-[#2C1E1A] hover:bg-[#F3EDE2]"
-              >
-                Masuk sebagai Staf
-              </Link>
-            </div>
           </div>
 
-          <div className="rounded-2xl border border-[#E8E1D5] bg-[#F3EDE2] p-6 lg:col-span-5">
+          <div className="rounded-2xl border border-[#E8E1D5] bg-[#F3EDE2] p-6 lg:col-span-6">
             <h3 className="text-base font-bold text-[#2C1E1A]">Informasi Kunjungan</h3>
-            <dl className="mt-4 space-y-3.5 text-sm">
+            <dl className="mt-4 grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
               <div className="flex items-start gap-3">
                 <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#9A4929]" aria-hidden="true" />
                 <div>
                   <dt className="font-semibold text-[#2C1E1A]">Jam Operasional</dt>
-                  <dd className="text-[#6B5B53]">{BRAND.openingHours}</dd>
-                  <dd className="text-xs text-[#6B5B53]">{BRAND.lastOrderNote}</dd>
+                  <dd className="mt-0.5 text-[#6B5B53]">{BRAND.openingHours}</dd>
+                  <dd className="mt-0.5 text-xs text-[#6B5B53]">{BRAND.lastOrderNote}</dd>
                 </div>
               </div>
               <div className="flex items-start gap-3">
                 <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#9A4929]" aria-hidden="true" />
                 <div>
-                  <dt className="font-semibold text-[#2C1E1A]">Lokasi</dt>
-                  <dd className="text-[#6B5B53]">{BRAND.address}</dd>
+                  <dt className="font-semibold text-[#2C1E1A]">Alamat</dt>
+                  <dd className="mt-0.5 text-[#6B5B53]">{BRAND.address}</dd>
                 </div>
               </div>
               <div className="flex items-start gap-3">
                 <Phone className="mt-0.5 h-4 w-4 shrink-0 text-[#9A4929]" aria-hidden="true" />
                 <div>
-                  <dt className="font-semibold text-[#2C1E1A]">Kontak Bistro</dt>
-                  <dd className="text-[#6B5B53]">{BRAND.phone}</dd>
+                  <dt className="font-semibold text-[#2C1E1A]">Telepon</dt>
+                  <dd className="mt-0.5 text-[#6B5B53] tabular-nums">{BRAND.phone}</dd>
+                </div>
+              </div>
+              <div className="flex items-start gap-3">
+                <Mail className="mt-0.5 h-4 w-4 shrink-0 text-[#9A4929]" aria-hidden="true" />
+                <div>
+                  <dt className="font-semibold text-[#2C1E1A]">Email</dt>
+                  <dd className="mt-0.5 text-[#6B5B53]">{BRAND.email}</dd>
                 </div>
               </div>
             </dl>

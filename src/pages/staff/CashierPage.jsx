@@ -23,6 +23,11 @@ import {
   translateSupabaseError,
 } from '../../utils/format';
 import { downloadPaymentReceiptPdf } from '../../utils/pdfExport';
+import {
+  broadcastOrderSync,
+  ensureOrderSyncConnected,
+  subscribeOrderSync,
+} from '../../utils/realtimeSync';
 import StaffLayout from '../../components/layout/StaffLayout';
 import StatusBadge from '../../components/ui/StatusBadge';
 import { OrderListSkeleton } from '../../components/ui/Skeleton';
@@ -35,26 +40,36 @@ function CancelOrderModal({ order, loading, onCancel, onConfirm }) {
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const inputRef = useRef(null);
+  const orderId = order?.id || null;
 
   useEffect(() => {
-    if (!order) return undefined;
+    if (!orderId) return undefined;
     setReason('');
     setError('');
-    window.setTimeout(() => inputRef.current?.focus(), 0);
+    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => window.clearTimeout(focusTimer);
+  }, [orderId]);
 
+  useEffect(() => {
+    if (!orderId) return undefined;
     function onKeyDown(event) {
       if (event.key === 'Escape' && !loading) onCancel();
     }
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [order, loading, onCancel]);
+  }, [orderId, loading, onCancel]);
 
   if (!order) return null;
 
   const isAlreadyPaid = order.status_bayar === 'lunas' || order.status_bayar === 'sebagian';
+  const isLockedLive = Boolean(order.isCancelLocked);
 
   function handleSubmit(event) {
     event.preventDefault();
+    if (isLockedLive) {
+      setError(`Pesanan tidak dapat dibatalkan karena status terbaru sudah ${order.status_pesanan}.`);
+      return;
+    }
     if (!reason.trim()) {
       setError('Alasan pembatalan wajib diisi.');
       return;
@@ -98,6 +113,19 @@ function CancelOrderModal({ order, loading, onCancel, onConfirm }) {
           </button>
         </div>
 
+        {isLockedLive && (
+          <div
+            role="alert"
+            className="mt-4 flex items-start gap-2 rounded-xl border border-[#FCA5A5] bg-[#FEE2E2] p-3 text-xs font-medium text-[#991B1B]"
+          >
+            <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              Pembatalan otomatis terkunci karena dapur baru saja mengubah status pesanan menjadi{' '}
+              <strong>{order.status_pesanan}</strong>.
+            </span>
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
             <label htmlFor="cancel-reason" className="block text-sm font-semibold text-[#2C1E1A]">
@@ -108,13 +136,14 @@ function CancelOrderModal({ order, loading, onCancel, onConfirm }) {
               id="cancel-reason"
               rows={3}
               maxLength={250}
+              disabled={loading || isLockedLive}
               value={reason}
               onChange={(e) => {
                 setReason(e.target.value);
                 if (error) setError('');
               }}
               placeholder="Contoh: pelanggan membatalkan pesanan sebelum dimasak..."
-              className="mt-1.5 w-full rounded-lg border border-[#E8E1D5] bg-white px-3 py-2 text-sm text-[#2C1E1A]"
+              className="mt-1.5 w-full rounded-lg border border-[#E8E1D5] bg-white px-3 py-2 text-sm text-[#2C1E1A] disabled:bg-[#F3EDE2]"
             />
             {error && (
               <p role="alert" className="mt-1 text-xs font-medium text-[#991B1B]">
@@ -134,7 +163,7 @@ function CancelOrderModal({ order, loading, onCancel, onConfirm }) {
             </button>
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || isLockedLive}
               className="min-h-[44px] rounded-xl bg-[#991B1B] px-4 text-sm font-semibold text-white hover:bg-[#7F1D1D] disabled:opacity-60"
             >
               {loading ? 'Membatalkan...' : 'Konfirmasi Batalkan'}
@@ -155,22 +184,41 @@ export default function CashierPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [realtimeStatus, setRealtimeStatus] = useState('CLOSED');
 
   const [paymentDrafts, setPaymentDrafts] = useState({});
   const [processingId, setProcessingId] = useState(null);
-  const [cancelTarget, setCancelTarget] = useState(null);
+  const [cancelTargetId, setCancelTargetId] = useState(null);
+
+  const inFlightRef = useRef(false);
+  const pendingRefetchRef = useRef(false);
+  const processingIdRef = useRef(null);
+
+  useEffect(() => {
+    processingIdRef.current = processingId;
+  }, [processingId]);
 
   useEffect(() => {
     document.title = `Kasir Pembayaran | ${BRAND.name}`;
   }, []);
 
-  const loadOrders = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const loadOrders = useCallback(async ({ silent = false } = {}) => {
+    if (silent && (inFlightRef.current || processingIdRef.current !== null)) {
+      if (inFlightRef.current) pendingRefetchRef.current = true;
+      return;
+    }
+    inFlightRef.current = true;
+
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
 
     if (!isSupabaseConfigured) {
       setError(SUPABASE_CONFIG_ERROR);
       setLoading(false);
+      inFlightRef.current = false;
       return;
     }
 
@@ -180,23 +228,73 @@ export default function CashierPage() {
       const { data, error: fetchError } = await supabase
         .from('pesanan')
         .select(
-          'id, kode_pesanan, nama_pelanggan, tanggal, expired_at, total, status_pesanan, status_bayar, alasan_batal, created_at, sesi_meja(meja(nomor_meja)), detail_pesanan(id, menu_id, pembayaran_id, batch_ke, jumlah, harga_satuan, subtotal, catatan, status_item, expired_at, menu(nama)), pembayaran(id, jenis, metode, total_tagihan, uang_diterima, kembalian, status_pembayaran, waktu_bayar)'
+          'id, kode_pesanan, nama_pelanggan, tanggal, expired_at, total, status_pesanan, status_bayar, alasan_batal, created_at, sesi_meja(meja_id, meja(nomor_meja)), detail_pesanan(id, menu_id, pembayaran_id, batch_ke, jumlah, harga_satuan, subtotal, catatan, status_item, expired_at, menu(nama)), pembayaran(id, jenis, metode, total_tagihan, uang_diterima, kembalian, status_pembayaran, waktu_bayar)'
         )
         .order('created_at', { ascending: false })
         .limit(80);
 
       if (fetchError) throw fetchError;
       setOrders(data || []);
+      setError('');
+      setLastSyncedAt(new Date());
     } catch (err) {
-      setError(translateSupabaseError(err, 'Gagal memuat daftar pesanan kasir.'));
+      if (!silent) {
+        setError(translateSupabaseError(err, 'Gagal memuat daftar pesanan kasir.'));
+      }
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
+      if (!silent) setLoading(false);
+      if (pendingRefetchRef.current && processingIdRef.current === null) {
+        pendingRefetchRef.current = false;
+        loadOrders({ silent: true });
+      }
     }
   }, []);
 
   useEffect(() => {
-    loadOrders();
+    loadOrders({ silent: false });
   }, [loadOrders]);
+
+  // Sinkronisasi instan via Realtime Broadcast saat ada pesanan baru atau perubahan dari Dapur/Pelayan.
+  useEffect(() => {
+    if (!isSupabaseConfigured) return undefined;
+    return subscribeOrderSync(
+      () => {
+        if (processingIdRef.current === null) {
+          loadOrders({ silent: true });
+        } else {
+          pendingRefetchRef.current = true;
+        }
+      },
+      { onStatusChange: setRealtimeStatus }
+    );
+  }, [loadOrders]);
+
+  // Fallback polling adaptif tanpa mengganggu input nominal atau modal yang sedang dibuka.
+  useEffect(() => {
+    if (!isSupabaseConfigured) return undefined;
+    const pollMs = realtimeStatus === 'SUBSCRIBED' ? 10000 : 4000;
+    const pollId = window.setInterval(() => {
+      if (!document.hidden && processingIdRef.current === null) {
+        loadOrders({ silent: true });
+      }
+    }, pollMs);
+    const handleResume = () => {
+      if (!document.hidden && processingIdRef.current === null) {
+        ensureOrderSyncConnected();
+        loadOrders({ silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('online', handleResume);
+    return () => {
+      window.clearInterval(pollId);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('online', handleResume);
+    };
+  }, [loadOrders, realtimeStatus]);
 
   const enrichedOrders = useMemo(() => {
     return orders.map((order) => {
@@ -211,6 +309,7 @@ export default function CashierPage() {
       const isCancelLocked =
         LOCKED_STATUSES.includes(order.status_pesanan) || hasKitchenStarted;
       const nomorMeja = order.sesi_meja?.meja?.nomor_meja || '-';
+      const mejaId = order.sesi_meja?.meja_id || null;
       const validPayments = (order.pembayaran || []).filter(
         (pb) => pb.status_pembayaran === 'lunas'
       );
@@ -218,6 +317,7 @@ export default function CashierPage() {
       return {
         ...order,
         nomorMeja,
+        mejaId,
         items,
         unpaidItems,
         unpaidAmount,
@@ -226,6 +326,11 @@ export default function CashierPage() {
       };
     });
   }, [orders]);
+
+  const cancelTarget = useMemo(
+    () => (cancelTargetId ? enrichedOrders.find((o) => o.id === cancelTargetId) || null : null),
+    [enrichedOrders, cancelTargetId]
+  );
 
   const counts = useMemo(() => {
     const unpaid = enrichedOrders.filter(
@@ -311,20 +416,41 @@ export default function CashierPage() {
 
       if (rpcError) throw rpcError;
 
+      void broadcastOrderSync({
+        reason: 'payment_confirmed',
+        mejaId: order.mejaId,
+        pesananId: order.id,
+      });
+
       showToast(
         `Pembayaran ${data.jenis} untuk ${order.kode_pesanan} dikonfirmasi. Pesanan masuk ke layar dapur.`,
         'success'
       );
 
-      await loadOrders();
+      // Hapus draf input lama agar jika nanti ada batch tambahan, nominal tagihan baru terisi otomatis.
+      setPaymentDrafts((prev) => {
+        if (!prev[order.id]) return prev;
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
+
+      processingIdRef.current = null;
+      await loadOrders({ silent: true });
     } catch (err) {
       showToast(translateSupabaseError(err, 'Gagal mengonfirmasi pembayaran.'), 'error');
     } finally {
+      processingIdRef.current = null;
       setProcessingId(null);
+      if (pendingRefetchRef.current) {
+        pendingRefetchRef.current = false;
+        void loadOrders({ silent: true });
+      }
     }
   }
 
   async function handleCancelOrder(orderId, reason) {
+    const targetOrder = enrichedOrders.find((o) => o.id === orderId) || null;
     setProcessingId(orderId);
     try {
       const { data, error: rpcError } = await supabase.rpc('cancel_order_by_cashier', {
@@ -334,18 +460,30 @@ export default function CashierPage() {
 
       if (rpcError) throw rpcError;
 
+      void broadcastOrderSync({
+        reason: 'order_cancelled',
+        mejaId: targetOrder?.mejaId || null,
+        pesananId: orderId,
+      });
+
       showToast(
         data?.refunded
           ? `Pesanan ${data.kode_pesanan} dibatalkan dan pembayaran ditandai Refund.`
           : `Pesanan ${data.kode_pesanan} berhasil dibatalkan.`,
         'info'
       );
-      setCancelTarget(null);
-      await loadOrders();
+      setCancelTargetId(null);
+      processingIdRef.current = null;
+      await loadOrders({ silent: true });
     } catch (err) {
       showToast(translateSupabaseError(err, 'Pesanan tidak dapat dibatalkan.'), 'error');
     } finally {
+      processingIdRef.current = null;
       setProcessingId(null);
+      if (pendingRefetchRef.current) {
+        pendingRefetchRef.current = false;
+        void loadOrders({ silent: true });
+      }
     }
   }
 
@@ -364,11 +502,15 @@ export default function CashierPage() {
   return (
     <StaffLayout
       title="Kasir Pembayaran"
-      subtitle="Konfirmasi pembayaran awal maupun selisih batch tambahan, cetak nota PDF, dan kelola pembatalan aman."
+      subtitle={`${
+        realtimeStatus === 'SUBSCRIBED' ? 'Sinkronisasi real-time aktif.' : 'Pembaruan otomatis aktif.'
+      } Konfirmasi pembayaran awal maupun selisih batch tambahan, cetak nota PDF, dan kelola pembatalan aman.${
+        lastSyncedAt ? ` Terakhir diperbarui ${lastSyncedAt.toLocaleTimeString('id-ID')}.` : ''
+      }`}
       actions={
         <button
           type="button"
-          onClick={loadOrders}
+          onClick={() => loadOrders({ silent: false })}
           disabled={loading}
           className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#E8E1D5] bg-white px-4 text-sm font-semibold text-[#2C1E1A] hover:bg-[#F3EDE2]"
         >
@@ -437,7 +579,7 @@ export default function CashierPage() {
         <ErrorState
           title="Daftar pesanan kasir gagal dimuat"
           message={error}
-          onRetry={loadOrders}
+          onRetry={() => loadOrders({ silent: false })}
         />
       )}
 
@@ -449,7 +591,7 @@ export default function CashierPage() {
           actionLabel={filterTab !== 'all' ? 'Lihat Semua Pesanan' : 'Segarkan'}
           onAction={() => {
             if (filterTab !== 'all') setFilterTab('all');
-            else loadOrders();
+            else loadOrders({ silent: false });
           }}
         />
       )}
@@ -697,7 +839,7 @@ export default function CashierPage() {
                       <button
                         type="button"
                         disabled={isBusy || order.isCancelLocked}
-                        onClick={() => setCancelTarget(order)}
+                        onClick={() => setCancelTargetId(order.id)}
                         className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#FCA5A5] bg-[#FEE2E2] px-4 text-sm font-semibold text-[#991B1B] hover:bg-[#FECACA] disabled:border-[#E8E1D5] disabled:bg-[#F3EDE2] disabled:text-[#6B5B53]"
                       >
                         {order.isCancelLocked ? (
@@ -730,7 +872,7 @@ export default function CashierPage() {
       <CancelOrderModal
         order={cancelTarget}
         loading={Boolean(cancelTarget && processingId === cancelTarget.id)}
-        onCancel={() => setCancelTarget(null)}
+        onCancel={() => setCancelTargetId(null)}
         onConfirm={handleCancelOrder}
       />
     </StaffLayout>

@@ -1,4 +1,13 @@
 export const SESSION_STORAGE_KEY = 'senja_seduh_qr_session_v2';
+export const TABLE_SESSION_EVENT = 'senja-table-session-change';
+
+function emitTableSessionChange() {
+  try {
+    window.dispatchEvent(new Event(TABLE_SESSION_EVENT));
+  } catch {
+    // Abaikan di lingkungan non-browser.
+  }
+}
 
 export function readStoredTableSession() {
   try {
@@ -15,6 +24,7 @@ export function readStoredTableSession() {
 export function saveStoredTableSession(sessionData) {
   try {
     window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sessionData));
+    emitTableSessionChange();
   } catch {
     // Abaikan jika localStorage dibatasi browser.
   }
@@ -23,6 +33,7 @@ export function saveStoredTableSession(sessionData) {
 export function clearStoredTableSession() {
   try {
     window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    emitTableSessionChange();
   } catch {
     // Abaikan jika localStorage dibatasi browser.
   }

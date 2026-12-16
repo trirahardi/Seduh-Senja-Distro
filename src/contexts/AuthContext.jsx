@@ -20,8 +20,9 @@ function buildFallbackProfile(authUser) {
       authUser.email?.split('@')[0] ||
       'Staf',
     email: authUser.email || '',
-    role: 'kasir',
-    is_active: true,
+    role: null,
+    is_active: false,
+    is_fallback: true,
   };
 }
 
@@ -61,7 +62,7 @@ export function AuthProvider({ children }) {
   }, [profile]);
 
   const fetchUserProfile = useCallback(
-    async (authUser, { retries = 1, silent = false, timeoutMs = 3000 } = {}) => {
+    async (authUser, { retries = 2, silent = false, timeoutMs = 4000 } = {}) => {
       if (!authUser || !isSupabaseConfigured) {
         inFlightProfileRef.current = null;
         if (isMountedRef.current) {
@@ -192,9 +193,9 @@ export function AuthProvider({ children }) {
       // Tunda query database ke tick berikutnya agar tidak menahan lock internal Supabase Auth v2.
       deferredTimer = window.setTimeout(() => {
         fetchUserProfile(nextSession.user, {
-          retries: event === 'SIGNED_IN' ? 1 : 0,
+          retries: event === 'SIGNED_IN' ? 2 : 0,
           silent: isSameLoadedUser,
-          timeoutMs: 3000,
+          timeoutMs: 4000,
         });
       }, 0);
     }
@@ -244,7 +245,7 @@ export function AuthProvider({ children }) {
       sessionRef.current = data.session;
       setSession(data.session);
       const loadedProfile = data.user
-        ? await fetchUserProfile(data.user, { retries: 1, timeoutMs: 3000 })
+        ? await fetchUserProfile(data.user, { retries: 2, timeoutMs: 4000 })
         : null;
       return { user: data.user, profile: loadedProfile };
     },
@@ -296,7 +297,7 @@ export function AuthProvider({ children }) {
   const value = useMemo(() => {
     const user = session?.user || null;
     const role = profile?.role || null;
-    const isActive = profile ? profile.is_active !== false : true;
+    const isActive = Boolean(profile?.is_active);
     return {
       session,
       user,

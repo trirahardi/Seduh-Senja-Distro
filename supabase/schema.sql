@@ -1,70 +1,46 @@
--- Skema Database PostgreSQL Final (9 Tabel):
+-- Skema Database PostgreSQL Lengkap All-in-One & Aman Dijalankan Ulang (Non-Destruktif / Idempoten)
+-- 9 Tabel Inti + 12 Indeks + 2 Trigger + 12 Fungsi RPC + 2 SQL View + RLS + Storage + Seed + 4 Akun Demo
 -- Sistem Informasi Manajemen Pemesanan Menu Restoran/Kafe dengan QR Code Meja,
--- Pemantauan Status Pesanan Dapur, dan Laporan Penjualan Berbasis Web
--- Jalankan seluruh isi file ini satu kali di Supabase SQL Editor.
+-- Pemantauan Status Pesanan Dapur, dan Laporan Penjualan Berbasis Web (Senja & Seduh Bistro)
+--
+-- CARA PAKAI (Database Baru maupun Update Database Aktif):
+--   Salin dan jalankan seluruh isi file ini di Supabase SQL Editor (New Query -> Paste -> Run).
+--   AMAN: Skrip ini TIDAK berisi DROP TABLE sehingga seluruh transaksi lama (sesi_meja, pesanan,
+--   detail_pesanan, pembayaran, log_pesanan), menu, meja, dan akun staf yang sudah ada TETAP AMAN
+--   dan TIDAK terhapus saat dijalankan ulang untuk memperbarui trigger, fungsi RPC, view, atau RLS.
+--
+-- Daftar 4 Akun Demo Staf yang Otomatis Disinkronkan (Bagian 8):
+--   1. Admin   : admin@gmail.com   | Sandi: admin123
+--   2. Kasir   : kasir@gmail.com   | Sandi: kasir123
+--   3. Dapur   : dapur@gmail.com   | Sandi: dapur123
+--   4. Pelayan : pelayan@gmail.com | Sandi: pelayan123
 
--- 0. Pembersihan Objek Skema Lama & Objek Sebelumnya (Idempoten)
+-- 0. Ekstensi Pendukung
 
-DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
-DROP VIEW IF EXISTS public.v_daily_sales CASCADE;
-DROP VIEW IF EXISTS public.v_best_selling_menus CASCADE;
-DROP VIEW IF EXISTS public.v_laporan_penjualan_harian CASCADE;
-DROP VIEW IF EXISTS public.v_menu_terlaris CASCADE;
+-- 1. Sembilan Tabel Inti (Non-Destruktif: IF NOT EXISTS)
 
-DROP FUNCTION IF EXISTS public.handle_new_user() CASCADE;
-DROP FUNCTION IF EXISTS public.is_admin() CASCADE;
-DROP FUNCTION IF EXISTS public.get_staff_role() CASCADE;
-DROP FUNCTION IF EXISTS public.fn_decrease_menu_stock() CASCADE;
-DROP FUNCTION IF EXISTS public.fn_restore_menu_stock_on_cancel() CASCADE;
-DROP FUNCTION IF EXISTS public.create_order_with_items(TEXT, BIGINT, TEXT, JSONB) CASCADE;
-DROP FUNCTION IF EXISTS public.get_reserved_table_ids(DATE, TIME) CASCADE;
-DROP FUNCTION IF EXISTS public.check_lazy_expiration() CASCADE;
-DROP FUNCTION IF EXISTS public.open_or_join_table_session(BIGINT, TEXT) CASCADE;
-DROP FUNCTION IF EXISTS public.submit_qr_order(TEXT, TEXT, JSONB) CASCADE;
-DROP FUNCTION IF EXISTS public.add_batch_order(BIGINT, TEXT, JSONB) CASCADE;
-DROP FUNCTION IF EXISTS public.get_session_orders(TEXT) CASCADE;
-DROP FUNCTION IF EXISTS public.confirm_payment(BIGINT, TEXT, NUMERIC) CASCADE;
-DROP FUNCTION IF EXISTS public.cancel_order_by_cashier(BIGINT, TEXT) CASCADE;
-DROP FUNCTION IF EXISTS public.update_kitchen_batch_status(BIGINT, INTEGER, TEXT) CASCADE;
-DROP FUNCTION IF EXISTS public.mark_order_delivered(BIGINT) CASCADE;
-DROP FUNCTION IF EXISTS public.complete_table_session(BIGINT) CASCADE;
-DROP FUNCTION IF EXISTS public.regenerate_table_qr_token(BIGINT) CASCADE;
-
-DROP TABLE IF EXISTS public.log_pesanan CASCADE;
-DROP TABLE IF EXISTS public.detail_pesanan CASCADE;
-DROP TABLE IF EXISTS public.pembayaran CASCADE;
-DROP TABLE IF EXISTS public.pesanan CASCADE;
-DROP TABLE IF EXISTS public.sesi_meja CASCADE;
-DROP TABLE IF EXISTS public.meja CASCADE;
-DROP TABLE IF EXISTS public.menu CASCADE;
-DROP TABLE IF EXISTS public.kategori CASCADE;
-DROP TABLE IF EXISTS public.order_items CASCADE;
-DROP TABLE IF EXISTS public.orders CASCADE;
-DROP TABLE IF EXISTS public.reservations CASCADE;
-DROP TABLE IF EXISTS public.tables CASCADE;
-DROP TABLE IF EXISTS public.menus CASCADE;
-DROP TABLE IF EXISTS public.categories CASCADE;
-DROP TABLE IF EXISTS public.users CASCADE;
-
--- 1. Sembilan Tabel Inti
-
-CREATE TABLE public.users (
+CREATE TABLE IF NOT EXISTS public.users (
   id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   nama TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
   role TEXT NOT NULL DEFAULT 'kasir' CHECK (role IN ('admin', 'kasir', 'dapur', 'pelayan')),
-  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  is_active BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE public.kategori (
+-- Pastikan database lama yang sudah memiliki public.users ikut menerapkan default fail-closed (is_active = FALSE).
+ALTER TABLE public.users
+  ALTER COLUMN is_active SET DEFAULT FALSE;
+
+CREATE TABLE IF NOT EXISTS public.kategori (
   id BIGSERIAL PRIMARY KEY,
   nama_kategori TEXT NOT NULL UNIQUE,
   is_active BOOLEAN NOT NULL DEFAULT TRUE
 );
 
-CREATE TABLE public.menu (
+CREATE TABLE IF NOT EXISTS public.menu (
   id BIGSERIAL PRIMARY KEY,
   kategori_id BIGINT NOT NULL REFERENCES public.kategori(id) ON DELETE RESTRICT,
   nama TEXT NOT NULL,
@@ -76,7 +52,7 @@ CREATE TABLE public.menu (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE public.meja (
+CREATE TABLE IF NOT EXISTS public.meja (
   id BIGSERIAL PRIMARY KEY,
   nomor_meja TEXT NOT NULL UNIQUE,
   kapasitas INTEGER NOT NULL CHECK (kapasitas > 0),
@@ -85,7 +61,7 @@ CREATE TABLE public.meja (
   is_active BOOLEAN NOT NULL DEFAULT TRUE
 );
 
-CREATE TABLE public.sesi_meja (
+CREATE TABLE IF NOT EXISTS public.sesi_meja (
   id BIGSERIAL PRIMARY KEY,
   meja_id BIGINT NOT NULL REFERENCES public.meja(id) ON DELETE RESTRICT,
   session_token TEXT NOT NULL UNIQUE,
@@ -95,11 +71,11 @@ CREATE TABLE public.sesi_meja (
 );
 
 -- Pastikan maksimal satu sesi aktif per meja pada waktu yang sama.
-CREATE UNIQUE INDEX idx_sesi_meja_satu_aktif
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sesi_meja_satu_aktif
   ON public.sesi_meja (meja_id)
   WHERE status = 'aktif';
 
-CREATE TABLE public.pesanan (
+CREATE TABLE IF NOT EXISTS public.pesanan (
   id BIGSERIAL PRIMARY KEY,
   kode_pesanan TEXT NOT NULL UNIQUE,
   sesi_id BIGINT NOT NULL REFERENCES public.sesi_meja(id) ON DELETE RESTRICT,
@@ -128,7 +104,7 @@ CREATE TABLE public.pesanan (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE public.pembayaran (
+CREATE TABLE IF NOT EXISTS public.pembayaran (
   id BIGSERIAL PRIMARY KEY,
   pesanan_id BIGINT NOT NULL REFERENCES public.pesanan(id) ON DELETE CASCADE,
   kasir_id UUID REFERENCES public.users(id) ON DELETE SET NULL,
@@ -141,7 +117,7 @@ CREATE TABLE public.pembayaran (
   waktu_bayar TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE public.detail_pesanan (
+CREATE TABLE IF NOT EXISTS public.detail_pesanan (
   id BIGSERIAL PRIMARY KEY,
   pesanan_id BIGINT NOT NULL REFERENCES public.pesanan(id) ON DELETE CASCADE,
   menu_id BIGINT NOT NULL REFERENCES public.menu(id) ON DELETE RESTRICT,
@@ -163,10 +139,28 @@ CREATE TABLE public.detail_pesanan (
     )
   ),
   expired_at TIMESTAMPTZ,
+  waktu_masuk_dapur TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE public.log_pesanan (
+-- Pastikan database lama ikut memiliki kolom waktu_masuk_dapur untuk timer penerimaan KDS.
+ALTER TABLE public.detail_pesanan
+  ADD COLUMN IF NOT EXISTS waktu_masuk_dapur TIMESTAMPTZ;
+
+-- Backfill aman untuk item yang sudah masuk dapur agar durasi KDS tetap akurat.
+UPDATE public.detail_pesanan dp
+SET waktu_masuk_dapur = COALESCE(pb.waktu_bayar, dp.created_at)
+FROM public.pembayaran pb
+WHERE dp.pembayaran_id = pb.id
+  AND dp.waktu_masuk_dapur IS NULL
+  AND dp.status_item IN ('antre_dapur', 'diproses', 'siap', 'diantar');
+
+UPDATE public.detail_pesanan
+SET waktu_masuk_dapur = created_at
+WHERE waktu_masuk_dapur IS NULL
+  AND status_item IN ('antre_dapur', 'diproses', 'siap', 'diantar');
+
+CREATE TABLE IF NOT EXISTS public.log_pesanan (
   id BIGSERIAL PRIMARY KEY,
   pesanan_id BIGINT NOT NULL REFERENCES public.pesanan(id) ON DELETE CASCADE,
   ip_address TEXT,
@@ -176,16 +170,17 @@ CREATE TABLE public.log_pesanan (
 );
 
 -- Indeks pendukung operasional real-time & laporan
-CREATE INDEX idx_menu_kategori ON public.menu (kategori_id);
-CREATE INDEX idx_sesi_meja_status ON public.sesi_meja (status, meja_id);
-CREATE INDEX idx_pesanan_sesi_created ON public.pesanan (sesi_id, created_at DESC);
-CREATE INDEX idx_pesanan_status ON public.pesanan (status_pesanan, created_at DESC);
-CREATE INDEX idx_pesanan_tanggal ON public.pesanan (tanggal DESC);
-CREATE INDEX idx_detail_pesanan_pesanan ON public.detail_pesanan (pesanan_id, batch_ke);
-CREATE INDEX idx_detail_pesanan_status ON public.detail_pesanan (status_item);
-CREATE INDEX idx_pembayaran_waktu ON public.pembayaran (waktu_bayar DESC);
-CREATE INDEX idx_pembayaran_pesanan ON public.pembayaran (pesanan_id);
-CREATE INDEX idx_log_pesanan_session_waktu ON public.log_pesanan (session_token, waktu DESC);
+CREATE INDEX IF NOT EXISTS idx_menu_kategori ON public.menu (kategori_id);
+CREATE INDEX IF NOT EXISTS idx_sesi_meja_status ON public.sesi_meja (status, meja_id);
+CREATE INDEX IF NOT EXISTS idx_pesanan_sesi_created ON public.pesanan (sesi_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pesanan_status ON public.pesanan (status_pesanan, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pesanan_tanggal ON public.pesanan (tanggal DESC);
+CREATE INDEX IF NOT EXISTS idx_detail_pesanan_pesanan ON public.detail_pesanan (pesanan_id, batch_ke);
+CREATE INDEX IF NOT EXISTS idx_detail_pesanan_status ON public.detail_pesanan (status_item);
+CREATE INDEX IF NOT EXISTS idx_detail_pesanan_pembayaran ON public.detail_pesanan (pembayaran_id);
+CREATE INDEX IF NOT EXISTS idx_pembayaran_waktu ON public.pembayaran (waktu_bayar DESC);
+CREATE INDEX IF NOT EXISTS idx_pembayaran_pesanan ON public.pembayaran (pesanan_id);
+CREATE INDEX IF NOT EXISTS idx_log_pesanan_session_waktu ON public.log_pesanan (session_token, waktu DESC);
 
 -- 2. Fungsi Helper Role & Auth Trigger (Kompatibel Email + Google OAuth)
 
@@ -203,6 +198,64 @@ AS $$
   LIMIT 1;
 $$;
 
+-- Ambil alamat IP klien otomatis dari header HTTP PostgREST Supabase (aman bernilai NULL jika dipanggil dari SQL Editor).
+CREATE OR REPLACE FUNCTION public.get_request_ip()
+RETURNS TEXT
+LANGUAGE plpgsql
+STABLE
+SET search_path = public
+AS $$
+DECLARE
+  v_headers_raw TEXT;
+  v_headers JSONB;
+  v_ip TEXT;
+BEGIN
+  v_headers_raw := current_setting('request.headers', true);
+  IF v_headers_raw IS NULL OR BTRIM(v_headers_raw) = '' THEN
+    RETURN NULL;
+  END IF;
+
+  v_headers := v_headers_raw::JSONB;
+  v_ip := COALESCE(
+    NULLIF(BTRIM(v_headers ->> 'cf-connecting-ip'), ''),
+    NULLIF(BTRIM(split_part(COALESCE(v_headers ->> 'x-forwarded-for', ''), ',', 1)), ''),
+    NULLIF(BTRIM(v_headers ->> 'x-real-ip'), '')
+  );
+
+  RETURN v_ip;
+EXCEPTION
+  WHEN OTHERS THEN
+    RETURN NULL;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.get_request_ip() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_request_ip() TO anon, authenticated;
+
+ALTER TABLE public.log_pesanan
+  ALTER COLUMN ip_address SET DEFAULT public.get_request_ip();
+
+CREATE OR REPLACE FUNCTION public.fn_log_pesanan_fill_ip()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  IF NEW.ip_address IS NULL OR BTRIM(NEW.ip_address) = '' THEN
+    NEW.ip_address := public.get_request_ip();
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_log_pesanan_fill_ip ON public.log_pesanan;
+CREATE TRIGGER trg_log_pesanan_fill_ip
+  BEFORE INSERT ON public.log_pesanan
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_log_pesanan_fill_ip();
+
+-- Trigger profil staf baru: fail-closed (is_active = FALSE) agar akun Google OAuth baru
+-- tidak otomatis memperoleh akses operasional sebelum Admin menetapkan peran & mengaktifkannya.
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -220,7 +273,7 @@ BEGIN
     ),
     NEW.email,
     'kasir',
-    TRUE
+    FALSE
   )
   ON CONFLICT (id) DO NOTHING;
 
@@ -228,12 +281,13 @@ BEGIN
 END;
 $$;
 
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW
   EXECUTE FUNCTION public.handle_new_user();
 
--- Backfill akun auth.users yang sudah terdaftar sebelumnya ke tabel public.users yang baru.
+-- Backfill akun auth.users yang sudah terdaftar sebelumnya ke tabel public.users (fail-closed; 4 akun demo diaktifkan eksplisit di Bagian 8).
 INSERT INTO public.users (id, nama, email, role, is_active)
 SELECT
   au.id,
@@ -244,7 +298,7 @@ SELECT
   ),
   au.email,
   'kasir',
-  TRUE
+  FALSE
 FROM auth.users au
 ON CONFLICT (id) DO NOTHING;
 
@@ -957,7 +1011,8 @@ BEGIN
   UPDATE public.detail_pesanan
   SET
     pembayaran_id = v_pembayaran_id,
-    status_item = 'antre_dapur'
+    status_item = 'antre_dapur',
+    waktu_masuk_dapur = v_waktu_bayar
   WHERE pesanan_id = p_pesanan_id
     AND status_item = 'menunggu_bayar'
     AND pembayaran_id IS NULL;
@@ -1240,6 +1295,16 @@ BEGIN
     RAISE EXCEPTION 'Hanya Pelayan atau Admin yang dapat menyelesaikan sesi dan mengosongkan meja.';
   END IF;
 
+  -- Kunci baris meja lebih dulu (urutan kunci sama dengan open_or_join_table_session agar bebas deadlock).
+  PERFORM 1
+  FROM public.meja
+  WHERE id = p_meja_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Meja tidak ditemukan.';
+  END IF;
+
   PERFORM public.check_lazy_expiration();
 
   SELECT id, session_token
@@ -1250,18 +1315,7 @@ BEGIN
   FOR UPDATE;
 
   IF FOUND THEN
-    UPDATE public.pesanan
-    SET status_pesanan = 'Selesai'
-    WHERE sesi_id = v_sesi.id
-      AND status_pesanan IN ('Dibayar', 'Diproses', 'Siap', 'Diantar');
-
-    GET DIAGNOSTICS v_completed_count = ROW_COUNT;
-
-    UPDATE public.pesanan
-    SET status_pesanan = 'Kedaluwarsa'
-    WHERE sesi_id = v_sesi.id
-      AND status_pesanan = 'Menunggu Pembayaran';
-
+    -- 1. Tandai seluruh item yang masih menunggu bayar menjadi kedaluwarsa.
     UPDATE public.detail_pesanan dp
     SET status_item = 'kedaluwarsa'
     FROM public.pesanan p
@@ -1269,6 +1323,62 @@ BEGIN
       AND p.sesi_id = v_sesi.id
       AND dp.status_item = 'menunggu_bayar';
 
+    -- 2. Bersihkan item berbayar yang masih antre/dimasak/siap agar tidak nyangkut di layar Dapur & Pelayan.
+    UPDATE public.detail_pesanan dp
+    SET status_item = 'diantar'
+    FROM public.pesanan p
+    WHERE dp.pesanan_id = p.id
+      AND p.sesi_id = v_sesi.id
+      AND p.status_pesanan IN ('Dibayar', 'Diproses', 'Siap', 'Diantar')
+      AND dp.status_item IN ('antre_dapur', 'diproses', 'siap');
+
+    -- 3. Tandai pesanan berbayar sebagai Selesai, selaraskan total & status_bayar jika ada batch tambahan belum bayar yang hangus.
+    WITH completed_orders AS (
+      UPDATE public.pesanan p
+      SET
+        total = COALESCE(
+          (
+            SELECT SUM(dp.subtotal)
+            FROM public.detail_pesanan dp
+            WHERE dp.pesanan_id = p.id
+              AND dp.status_item NOT IN ('dibatalkan', 'kedaluwarsa')
+          ),
+          0
+        ),
+        status_bayar = CASE
+          WHEN p.status_bayar = 'sebagian' THEN 'lunas'
+          ELSE p.status_bayar
+        END,
+        status_pesanan = 'Selesai'
+      WHERE p.sesi_id = v_sesi.id
+        AND p.status_pesanan IN ('Dibayar', 'Diproses', 'Siap', 'Diantar')
+      RETURNING p.id
+    )
+    INSERT INTO public.log_pesanan (pesanan_id, session_token, keterangan)
+    SELECT
+      id,
+      v_sesi.session_token,
+      'Sesi meja ditutup dan dikosongkan oleh pelayan; pesanan ditandai Selesai.'
+    FROM completed_orders;
+
+    GET DIAGNOSTICS v_completed_count = ROW_COUNT;
+
+    -- 4. Tandai pesanan awal yang belum sempat dibayar sebagai Kedaluwarsa dan catat di log.
+    WITH expired_orders AS (
+      UPDATE public.pesanan
+      SET status_pesanan = 'Kedaluwarsa'
+      WHERE sesi_id = v_sesi.id
+        AND status_pesanan = 'Menunggu Pembayaran'
+      RETURNING id
+    )
+    INSERT INTO public.log_pesanan (pesanan_id, session_token, keterangan)
+    SELECT
+      id,
+      v_sesi.session_token,
+      'Pesanan belum dibayar ditandai Kedaluwarsa saat sesi meja ditutup pelayan.'
+    FROM expired_orders;
+
+    -- 5. Tutup sesi meja aktif.
     UPDATE public.sesi_meja
     SET
       status = 'selesai',
@@ -1288,6 +1398,7 @@ BEGIN
 END;
 $$;
 
+REVOKE EXECUTE ON FUNCTION public.complete_table_session(BIGINT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.complete_table_session(BIGINT) TO authenticated;
 
 -- 3.11 Reset / Regenerate QR Token Permanen Meja oleh Admin.
@@ -1341,7 +1452,8 @@ ORDER BY tanggal DESC;
 
 GRANT SELECT ON public.v_laporan_penjualan_harian TO authenticated;
 
-CREATE OR REPLACE VIEW public.v_menu_terlaris AS
+CREATE OR REPLACE VIEW public.v_menu_terlaris
+WITH (security_invoker = true) AS
 SELECT
   m.id AS menu_id,
   m.nama AS nama_menu,
@@ -1351,15 +1463,71 @@ SELECT
   SUM(dp.jumlah)::INTEGER AS total_terjual,
   SUM(dp.subtotal)::NUMERIC(12, 2) AS total_omzet
 FROM public.detail_pesanan dp
+JOIN public.pembayaran pb ON pb.id = dp.pembayaran_id
 JOIN public.pesanan p ON p.id = dp.pesanan_id
 JOIN public.menu m ON m.id = dp.menu_id
 JOIN public.kategori k ON k.id = m.kategori_id
-WHERE p.status_pesanan NOT IN ('Menunggu Pembayaran', 'Dibatalkan', 'Kedaluwarsa')
+WHERE pb.status_pembayaran = 'lunas'
+  AND p.status_pesanan NOT IN ('Menunggu Pembayaran', 'Dibatalkan', 'Kedaluwarsa')
   AND dp.status_item NOT IN ('menunggu_bayar', 'dibatalkan', 'kedaluwarsa')
 GROUP BY m.id, m.nama, k.nama_kategori, m.harga, m.foto
-ORDER BY total_terjual DESC, total_omzet DESC;
+ORDER BY SUM(dp.jumlah) DESC, SUM(dp.subtotal) DESC, m.nama ASC;
 
-GRANT SELECT ON public.v_menu_terlaris TO anon, authenticated;
+REVOKE ALL ON public.v_menu_terlaris FROM PUBLIC, anon;
+GRANT SELECT ON public.v_menu_terlaris TO authenticated;
+
+-- 4.1 Fungsi Laporan Menu Terlaris Berdasarkan Rentang Tanggal Pembayaran (WIB, Lunas, Tanpa Refund)
+CREATE OR REPLACE FUNCTION public.get_best_selling_menus(
+  p_start_date DATE DEFAULT NULL,
+  p_end_date DATE DEFAULT NULL,
+  p_limit INTEGER DEFAULT 8
+)
+RETURNS TABLE (
+  menu_id BIGINT,
+  nama_menu TEXT,
+  nama_kategori TEXT,
+  harga NUMERIC(12, 2),
+  foto TEXT,
+  total_terjual INTEGER,
+  total_omzet NUMERIC(12, 2)
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY INVOKER
+SET search_path = public
+AS $$
+BEGIN
+  IF public.get_staff_role() <> 'admin' THEN
+    RAISE EXCEPTION 'Hanya Admin yang dapat mengakses laporan menu terlaris.';
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    m.id AS menu_id,
+    m.nama AS nama_menu,
+    k.nama_kategori,
+    m.harga,
+    m.foto,
+    SUM(dp.jumlah)::INTEGER AS total_terjual,
+    SUM(dp.subtotal)::NUMERIC(12, 2) AS total_omzet
+  FROM public.detail_pesanan dp
+  JOIN public.pembayaran pb ON pb.id = dp.pembayaran_id
+  JOIN public.pesanan p ON p.id = dp.pesanan_id
+  JOIN public.menu m ON m.id = dp.menu_id
+  JOIN public.kategori k ON k.id = m.kategori_id
+  WHERE pb.status_pembayaran = 'lunas'
+    AND p.status_pesanan NOT IN ('Menunggu Pembayaran', 'Dibatalkan', 'Kedaluwarsa')
+    AND dp.status_item NOT IN ('menunggu_bayar', 'dibatalkan', 'kedaluwarsa')
+    AND (p_start_date IS NULL OR (pb.waktu_bayar AT TIME ZONE 'Asia/Jakarta')::DATE >= p_start_date)
+    AND (p_end_date IS NULL OR (pb.waktu_bayar AT TIME ZONE 'Asia/Jakarta')::DATE <= p_end_date)
+  GROUP BY m.id, m.nama, k.nama_kategori, m.harga, m.foto
+  ORDER BY SUM(dp.jumlah) DESC, SUM(dp.subtotal) DESC, m.nama ASC
+  LIMIT GREATEST(COALESCE(p_limit, 8), 1);
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.get_best_selling_menus(DATE, DATE, INTEGER) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_best_selling_menus(DATE, DATE, INTEGER) TO authenticated;
 
 -- 5. Row Level Security (RLS) di Seluruh 9 Tabel
 
@@ -1374,11 +1542,13 @@ ALTER TABLE public.detail_pesanan ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.log_pesanan ENABLE ROW LEVEL SECURITY;
 
 -- users
+DROP POLICY IF EXISTS "users_select_self_or_admin" ON public.users;
 CREATE POLICY "users_select_self_or_admin"
   ON public.users FOR SELECT
   TO authenticated
   USING (auth.uid() = id OR public.get_staff_role() = 'admin');
 
+DROP POLICY IF EXISTS "users_admin_manage" ON public.users;
 CREATE POLICY "users_admin_manage"
   ON public.users FOR UPDATE
   TO authenticated
@@ -1386,11 +1556,13 @@ CREATE POLICY "users_admin_manage"
   WITH CHECK (public.get_staff_role() = 'admin');
 
 -- kategori
+DROP POLICY IF EXISTS "kategori_public_read_active" ON public.kategori;
 CREATE POLICY "kategori_public_read_active"
   ON public.kategori FOR SELECT
   TO anon, authenticated
   USING (is_active = TRUE OR public.get_staff_role() IS NOT NULL);
 
+DROP POLICY IF EXISTS "kategori_admin_write" ON public.kategori;
 CREATE POLICY "kategori_admin_write"
   ON public.kategori FOR ALL
   TO authenticated
@@ -1398,23 +1570,27 @@ CREATE POLICY "kategori_admin_write"
   WITH CHECK (public.get_staff_role() = 'admin');
 
 -- menu
+DROP POLICY IF EXISTS "menu_public_read_active" ON public.menu;
 CREATE POLICY "menu_public_read_active"
   ON public.menu FOR SELECT
   TO anon, authenticated
   USING (is_active = TRUE OR public.get_staff_role() IS NOT NULL);
 
+DROP POLICY IF EXISTS "menu_admin_write" ON public.menu;
 CREATE POLICY "menu_admin_write"
   ON public.menu FOR ALL
   TO authenticated
   USING (public.get_staff_role() = 'admin')
   WITH CHECK (public.get_staff_role() = 'admin');
 
--- meja (meja aktif dapat dibaca publik untuk simulasi QR di beranda; manajemen khusus admin)
-CREATE POLICY "meja_public_read_active"
+-- meja (hanya dapat dibaca staf agar qr_token rahasia; pelanggan mengakses meja melalui RPC open_or_join_table_session)
+DROP POLICY IF EXISTS "meja_staff_read" ON public.meja;
+CREATE POLICY "meja_staff_read"
   ON public.meja FOR SELECT
-  TO anon, authenticated
-  USING (is_active = TRUE OR public.get_staff_role() IS NOT NULL);
+  TO authenticated
+  USING (public.get_staff_role() IS NOT NULL);
 
+DROP POLICY IF EXISTS "meja_admin_write" ON public.meja;
 CREATE POLICY "meja_admin_write"
   ON public.meja FOR ALL
   TO authenticated
@@ -1422,11 +1598,13 @@ CREATE POLICY "meja_admin_write"
   WITH CHECK (public.get_staff_role() = 'admin');
 
 -- sesi_meja (pelanggan akses via RPC berbasis session_token; staf baca sesuai peran)
+DROP POLICY IF EXISTS "sesi_meja_staff_read" ON public.sesi_meja;
 CREATE POLICY "sesi_meja_staff_read"
   ON public.sesi_meja FOR SELECT
   TO authenticated
   USING (public.get_staff_role() IS NOT NULL);
 
+DROP POLICY IF EXISTS "sesi_meja_admin_pelayan_write" ON public.sesi_meja;
 CREATE POLICY "sesi_meja_admin_pelayan_write"
   ON public.sesi_meja FOR ALL
   TO authenticated
@@ -1434,11 +1612,13 @@ CREATE POLICY "sesi_meja_admin_pelayan_write"
   WITH CHECK (public.get_staff_role() IN ('admin', 'pelayan'));
 
 -- pesanan
+DROP POLICY IF EXISTS "pesanan_staff_read" ON public.pesanan;
 CREATE POLICY "pesanan_staff_read"
   ON public.pesanan FOR SELECT
   TO authenticated
   USING (public.get_staff_role() IS NOT NULL);
 
+DROP POLICY IF EXISTS "pesanan_staff_write" ON public.pesanan;
 CREATE POLICY "pesanan_staff_write"
   ON public.pesanan FOR UPDATE
   TO authenticated
@@ -1446,11 +1626,13 @@ CREATE POLICY "pesanan_staff_write"
   WITH CHECK (public.get_staff_role() IS NOT NULL);
 
 -- pembayaran
+DROP POLICY IF EXISTS "pembayaran_staff_read" ON public.pembayaran;
 CREATE POLICY "pembayaran_staff_read"
   ON public.pembayaran FOR SELECT
   TO authenticated
   USING (public.get_staff_role() IN ('admin', 'kasir'));
 
+DROP POLICY IF EXISTS "pembayaran_kasir_write" ON public.pembayaran;
 CREATE POLICY "pembayaran_kasir_write"
   ON public.pembayaran FOR ALL
   TO authenticated
@@ -1458,11 +1640,13 @@ CREATE POLICY "pembayaran_kasir_write"
   WITH CHECK (public.get_staff_role() IN ('admin', 'kasir'));
 
 -- detail_pesanan
+DROP POLICY IF EXISTS "detail_pesanan_staff_read" ON public.detail_pesanan;
 CREATE POLICY "detail_pesanan_staff_read"
   ON public.detail_pesanan FOR SELECT
   TO authenticated
   USING (public.get_staff_role() IS NOT NULL);
 
+DROP POLICY IF EXISTS "detail_pesanan_staff_write" ON public.detail_pesanan;
 CREATE POLICY "detail_pesanan_staff_write"
   ON public.detail_pesanan FOR UPDATE
   TO authenticated
@@ -1470,11 +1654,13 @@ CREATE POLICY "detail_pesanan_staff_write"
   WITH CHECK (public.get_staff_role() IS NOT NULL);
 
 -- log_pesanan
+DROP POLICY IF EXISTS "log_pesanan_staff_read" ON public.log_pesanan;
 CREATE POLICY "log_pesanan_staff_read"
   ON public.log_pesanan FOR SELECT
   TO authenticated
   USING (public.get_staff_role() IN ('admin', 'kasir'));
 
+DROP POLICY IF EXISTS "log_pesanan_staff_insert" ON public.log_pesanan;
 CREATE POLICY "log_pesanan_staff_insert"
   ON public.log_pesanan FOR INSERT
   TO authenticated
@@ -1511,13 +1697,14 @@ CREATE POLICY "menu_images_admin_delete"
   TO authenticated
   USING (bucket_id = 'menu-images' AND public.get_staff_role() = 'admin');
 
--- 7. Data Awal (4 Kategori, 12 Menu Nusantara/Kafe, 8 Meja Ber-QR Token Unik)
+-- 7. Data Awal (5 Kategori, 12 Menu Nusantara/Kafe, 8 Meja Ber-QR Token Unik)
 
 INSERT INTO public.kategori (nama_kategori, is_active) VALUES
   ('Makanan Utama', TRUE),
   ('Kudapan', TRUE),
   ('Kopi & Seduh', TRUE),
-  ('Minuman Segar', TRUE)
+  ('Minuman Segar', TRUE),
+  ('Dessert', TRUE)
 ON CONFLICT (nama_kategori) DO NOTHING;
 
 INSERT INTO public.menu (kategori_id, nama, harga, deskripsi, foto, status_tersedia, is_active)
@@ -1609,7 +1796,12 @@ FROM (
       'https://images.unsplash.com/photo-1544787219-7f47ccb76574?auto=format&fit=crop&w=800&q=80'
     )
 ) AS v(nama_kategori, nama, harga, deskripsi, foto)
-JOIN public.kategori k ON k.nama_kategori = v.nama_kategori;
+JOIN public.kategori k ON k.nama_kategori = v.nama_kategori
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM public.menu m
+  WHERE LOWER(m.nama) = LOWER(v.nama)
+);
 
 INSERT INTO public.meja (nomor_meja, kapasitas, qr_token, status, is_active) VALUES
   ('M-01', 2, 'qr-m01-' || SUBSTR(md5(gen_random_uuid()::TEXT || '1'), 1, 10), 'kosong', TRUE),
@@ -1622,5 +1814,164 @@ INSERT INTO public.meja (nomor_meja, kapasitas, qr_token, status, is_active) VAL
   ('M-08', 2, 'qr-m08-' || SUBSTR(md5(gen_random_uuid()::TEXT || '8'), 1, 10), 'kosong', TRUE)
 ON CONFLICT (nomor_meja) DO NOTHING;
 
--- Catatan aktivasi akun Admin (jalankan di Supabase SQL Editor setelah login/daftar):
+-- 8. Seed 4 Akun Demo Staf Operasional (Admin, Kasir, Dapur, Pelayan)
+-- Idempoten: memperbarui akun jika email sudah terdaftar di auth.users atau membuat baru jika belum ada.
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+DO $$
+DECLARE
+  v_rec RECORD;
+  v_user_id UUID;
+  v_password_hash TEXT;
+BEGIN
+  -- Pastikan fungsi crypt() & gen_salt() ditemukan baik di schema extensions (Supabase Cloud) maupun public.
+  PERFORM set_config('search_path', 'public, extensions', true);
+
+  FOR v_rec IN
+    SELECT *
+    FROM (
+      VALUES
+        ('Admin Bistro',   'admin@gmail.com',   'admin123',   'admin'),
+        ('Kasir Bistro',   'kasir@gmail.com',   'kasir123',   'kasir'),
+        ('Koki Dapur',     'dapur@gmail.com',   'dapur123',   'dapur'),
+        ('Pelayan Bistro', 'pelayan@gmail.com', 'pelayan123', 'pelayan')
+    ) AS demo(nama, email, raw_password, staff_role)
+  LOOP
+    v_password_hash := crypt(v_rec.raw_password, gen_salt('bf'));
+
+    SELECT id
+    INTO v_user_id
+    FROM auth.users
+    WHERE LOWER(email) = LOWER(v_rec.email)
+    LIMIT 1;
+
+    IF v_user_id IS NULL THEN
+      v_user_id := gen_random_uuid();
+
+      INSERT INTO auth.users (
+        instance_id,
+        id,
+        aud,
+        role,
+        email,
+        encrypted_password,
+        email_confirmed_at,
+        recovery_sent_at,
+        last_sign_in_at,
+        raw_app_meta_data,
+        raw_user_meta_data,
+        created_at,
+        updated_at,
+        confirmation_token,
+        recovery_token,
+        email_change_token_new,
+        email_change,
+        email_change_token_current,
+        email_change_confirm_status,
+        reauthentication_token,
+        is_sso_user,
+        deleted_at
+      )
+      VALUES (
+        '00000000-0000-0000-0000-000000000000',
+        v_user_id,
+        'authenticated',
+        'authenticated',
+        v_rec.email,
+        v_password_hash,
+        NOW(),
+        NULL,
+        NOW(),
+        '{"provider": "email", "providers": ["email"]}'::JSONB,
+        jsonb_build_object('full_name', v_rec.nama, 'name', v_rec.nama),
+        NOW(),
+        NOW(),
+        '',
+        '',
+        '',
+        '',
+        '',
+        0,
+        '',
+        FALSE,
+        NULL
+      );
+    ELSE
+      -- Jika email sudah pernah terdaftar, pastikan sandi, verifikasi email, dan token string kosong sinkron.
+      UPDATE auth.users
+      SET
+        encrypted_password = v_password_hash,
+        email_confirmed_at = COALESCE(email_confirmed_at, NOW()),
+        raw_user_meta_data = COALESCE(raw_user_meta_data, '{}'::JSONB)
+          || jsonb_build_object('full_name', v_rec.nama, 'name', v_rec.nama),
+        confirmation_token = COALESCE(confirmation_token, ''),
+        recovery_token = COALESCE(recovery_token, ''),
+        email_change_token_new = COALESCE(email_change_token_new, ''),
+        email_change = COALESCE(email_change, ''),
+        email_change_token_current = COALESCE(email_change_token_current, ''),
+        reauthentication_token = COALESCE(reauthentication_token, ''),
+        updated_at = NOW()
+      WHERE id = v_user_id;
+    END IF;
+
+    -- Pastikan identitas provider 'email' ada di auth.identities agar signInWithPassword berfungsi lancar.
+    IF NOT EXISTS (
+      SELECT 1
+      FROM auth.identities
+      WHERE user_id = v_user_id
+        AND provider = 'email'
+    ) THEN
+      INSERT INTO auth.identities (
+        id,
+        user_id,
+        provider_id,
+        identity_data,
+        provider,
+        last_sign_in_at,
+        created_at,
+        updated_at
+      )
+      VALUES (
+        gen_random_uuid(),
+        v_user_id,
+        v_user_id::TEXT,
+        jsonb_build_object(
+          'sub', v_user_id::TEXT,
+          'email', v_rec.email,
+          'email_verified', TRUE,
+          'phone_verified', FALSE
+        ),
+        'email',
+        NOW(),
+        NOW(),
+        NOW()
+      );
+    END IF;
+
+    -- Sinkronkan profil & peran operasional di public.users.
+    INSERT INTO public.users (id, nama, email, role, is_active)
+    VALUES (v_user_id, v_rec.nama, v_rec.email, v_rec.staff_role, TRUE)
+    ON CONFLICT (id) DO UPDATE
+    SET
+      nama = EXCLUDED.nama,
+      email = EXCLUDED.email,
+      role = EXCLUDED.role,
+      is_active = TRUE;
+  END LOOP;
+END $$;
+
+-- Catatan aktivasi akun Admin tambahan (opsional, untuk akun Google OAuth / email lain):
 -- UPDATE public.users SET role = 'admin', is_active = TRUE WHERE email = 'email-admin-anda@domain.com';
+
+-- Verifikasi hasil instalasi (menampilkan 4 akun demo staf yang siap digunakan):
+SELECT nama, email, role, is_active
+FROM public.users
+WHERE email IN ('admin@gmail.com', 'kasir@gmail.com', 'dapur@gmail.com', 'pelayan@gmail.com')
+ORDER BY CASE role
+  WHEN 'admin' THEN 1
+  WHEN 'kasir' THEN 2
+  WHEN 'dapur' THEN 3
+  WHEN 'pelayan' THEN 4
+  ELSE 5
+END;

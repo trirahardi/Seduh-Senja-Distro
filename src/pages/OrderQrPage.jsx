@@ -22,6 +22,7 @@ import {
   readStoredTableSession,
   saveStoredTableSession,
 } from '../utils/tableSession';
+import { broadcastOrderSync } from '../utils/realtimeSync';
 import GuestLayout from '../components/layout/GuestLayout';
 import ImageWithFallback from '../components/ui/ImageWithFallback';
 import StatusBadge from '../components/ui/StatusBadge';
@@ -87,13 +88,16 @@ export default function OrderQrPage() {
         if (error) throw error;
         saveStoredTableSession(data);
         setTableSession(data);
+        if (data?.is_new) {
+          void broadcastOrderSync({ reason: 'table_opened', mejaId: data.meja_id });
+        }
         return;
       }
 
       const stored = readStoredTableSession();
       if (!stored?.session_token) {
         setSessionError(
-          'Sesi meja belum terbuka. Pindai QR Code di meja Anda atau pilih meja pada halaman Simulasi QR.'
+          'Sesi meja belum terbuka. Silakan pindai QR Code yang tersedia di meja Anda untuk mulai memesan.'
         );
         return;
       }
@@ -280,6 +284,12 @@ export default function OrderQrPage() {
 
         if (error) throw error;
 
+        void broadcastOrderSync({
+          reason: 'batch_added',
+          mejaId: tableSession.meja_id,
+          pesananId: Number(targetPesananId),
+        });
+
         setCartItems([]);
         setMobileCartOpen(false);
         showToast(
@@ -300,6 +310,12 @@ export default function OrderQrPage() {
         });
 
         if (error) throw error;
+
+        void broadcastOrderSync({
+          reason: 'order_submitted',
+          mejaId: tableSession.meja_id,
+          pesananId: data?.pesanan_id || null,
+        });
 
         setCartItems([]);
         setMobileCartOpen(false);
@@ -467,7 +483,11 @@ export default function OrderQrPage() {
   }
 
   return (
-    <GuestLayout bottomReserve={totalItems > 0 && Boolean(tableSession)}>
+    <GuestLayout
+      mode="table"
+      tableNumber={tableSession?.nomor_meja}
+      bottomReserve={totalItems > 0 && Boolean(tableSession)}
+    >
       <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 md:py-10">
         {sessionLoading && (
           <div
@@ -495,7 +515,7 @@ export default function OrderQrPage() {
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#B85C38] px-5 text-sm font-semibold text-white hover:bg-[#9A4929]"
               >
                 <QrCode className="h-4 w-4" aria-hidden="true" />
-                Pilih Meja di Simulasi QR
+                Kembali ke Beranda
               </Link>
             </div>
           </div>

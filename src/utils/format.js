@@ -98,6 +98,32 @@ export function formatCountdown(expiredAt, nowMs) {
   return { remainingSec, formatted: `${mins}:${secs}` };
 }
 
+export function formatElapsedDuration(startDateString, nowMs = Date.now()) {
+  if (!startDateString) return null;
+  const startMs = new Date(startDateString).getTime();
+  if (Number.isNaN(startMs)) return null;
+
+  const elapsedSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  const totalMinutes = Math.floor(elapsedSec / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  const secs = elapsedSec % 60;
+
+  const label =
+    hours > 0
+      ? `${hours} jam ${String(mins).padStart(2, '0')} mnt`
+      : `${String(mins).padStart(2, '0')} mnt ${String(secs).padStart(2, '0')} dtk`;
+
+  let urgency = 'normal';
+  if (totalMinutes >= 20) {
+    urgency = 'danger';
+  } else if (totalMinutes >= 10) {
+    urgency = 'warning';
+  }
+
+  return { elapsedSec, totalMinutes, label, urgency };
+}
+
 export function getPesananStatusMeta(status) {
   switch (status) {
     case 'Menunggu Pembayaran':
